@@ -318,6 +318,17 @@ export function createPlayerControllerMethods18() {
         Platform.isTizen() && preferredEngine === this.getPlatformAvplayEngineName()
           ? { url: requestedUrl, viaLocalProxy: routedThroughLocalProxy }
           : null;
+      if (preferredEngine === "mpegts-mse") {
+        const mpegTsStarted = await this.playWithMpegTsMse(playbackUrl, playToken);
+        if (!this.isPlaybackRequestActive(playToken, playbackUrl)) {
+          return;
+        }
+        if (!mpegTsStarted) {
+          // Not a stream the MSE engine handles (or MSE failed to open): use the regular native path.
+          preferredEngine = "native-file";
+          this.rememberPlaybackEngineAttempt(requestedUrl, preferredEngine);
+        }
+      }
       if (preferredEngine === this.getPlatformAvplayEngineName()) {
         const avplayStarted = this.playWithAvPlay(playbackUrl, requestHeaders, sourceType, playToken);
         if (!avplayStarted) {
@@ -358,6 +369,11 @@ export function createPlayerControllerMethods18() {
             }
           });
         }
+      } else if (preferredEngine === "mpegts-mse") {
+        this.attemptVideoPlay({
+          warningLabel: "MPEG-TS MSE playback start rejected",
+          playToken
+        });
       } else if (preferredEngine === "hls.js") {
         const hlsStarted = this.playWithHlsJs(playbackUrl, requestHeaders, playToken);
         if (!hlsStarted) {

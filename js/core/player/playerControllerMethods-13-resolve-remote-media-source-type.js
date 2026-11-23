@@ -11,6 +11,7 @@ export function createPlayerControllerMethods13() {
     Platform,
     hlsJsEngine,
     dashJsEngine,
+    mpegTsMseEngine,
     isTerminalHlsHttpStatus,
     WEBOS_LIVE_INITIAL_MANIFEST_SIZE,
     HLS_MAX_BUFFER_SECONDS,
@@ -269,6 +270,51 @@ export function createPlayerControllerMethods13() {
 
       this.video.removeAttribute("src");
       hls.attachMedia(this.video);
+      return true;
+    },
+    // Resolves to false when the source cannot be played this way, so play() can use the native pipeline.
+    async playWithMpegTsMse(url, playToken = null) {
+      if (!this.video || !mpegTsMseEngine.isSupported()) {
+        return false;
+      }
+      if (!this.isPlaybackRequestActive(playToken, url)) {
+        return false;
+      }
+      this.teardownMpegTsPlayer();
+      const player = mpegTsMseEngine.create(this.video, url, {
+        onFatalError: (error) => {
+          if (this.mpegTsPlayer !== player || !this.isPlaybackRequestActive(playToken, url)) {
+            return;
+          }
+          console.warn("MPEG-TS MSE playback failed", error);
+          // 2 = network, 3 = decode. The player screen retries with the native pipeline either way.
+          const isNetworkFailure = Boolean(error?.status) || error?.name === "TypeError";
+          this.lastPlaybackErrorCode = isNetworkFailure ? 2 : 3;
+          this.teardownMpegTsPlayer();
+          this.emitVideoEvent("error", {
+            playbackEngine: mpegTsMseEngine.name,
+            mediaErrorCode: this.lastPlaybackErrorCode
+          });
+        }
+      });
+      this.mpegTsPlayer = player;
+      let opened = false;
+      try {
+        opened = await player.open();
+      } catch (error) {
+        console.warn("MPEG-TS MSE could not start", error);
+      }
+      if (this.mpegTsPlayer !== player || !this.isPlaybackRequestActive(playToken, url)) {
+        player.destroy();
+        return false;
+      }
+      if (!opened) {
+        this.teardownMpegTsPlayer();
+        this.video.removeAttribute("src");
+        return false;
+      }
+      this.playbackEngine = mpegTsMseEngine.name;
+      this.emitVideoEvent("hlstrackschanged", { playbackEngine: mpegTsMseEngine.name });
       return true;
     },
     playWithDashJs(url, playToken = null, requestHeaders = this.currentPlaybackHeaders || {}) {

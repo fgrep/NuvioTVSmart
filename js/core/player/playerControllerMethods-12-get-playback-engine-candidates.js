@@ -2,7 +2,7 @@
 import * as internals from "./playerController.js";
 
 export function createPlayerControllerMethods12() {
-  const { Platform, nativeVideoEngine, WEBOS_MEDIA_TYPE_PROBE_TIMEOUT_MS } = internals;
+  const { Platform, nativeVideoEngine, mpegTsMseEngine, WEBOS_MEDIA_TYPE_PROBE_TIMEOUT_MS } = internals;
 
   return {
     getPlaybackEngineCandidates(url, sourceType = null, itemType = this.currentItemType) {
@@ -111,6 +111,11 @@ export function createPlayerControllerMethods12() {
       if (isTizenRuntime && canUseAvPlay) {
         pushCandidate(candidates, avplayEngine);
       }
+      if (this.canUseMpegTsMse(url, normalizedSourceType, itemType)) {
+        // The native webOS MPEG-TS pipeline can present audio and subtitles late against the picture.
+        // Re-packaging the stream for MSE avoids it; native-file stays as the fallback.
+        pushCandidate(candidates, mpegTsMseEngine.name);
+      }
       // Android keeps progressive network playback in a native Media3/OkHttp
       // pipeline. On Tizen, retrying a remote AVPlay failure with the browser
       // video element creates a second, misleading CORS/Same-Origin failure.
@@ -138,6 +143,16 @@ export function createPlayerControllerMethods12() {
       const currentEngine = String(this.playbackEngine || "").trim();
       const candidates = this.getPlaybackEngineCandidates(normalizedUrl, sourceType, itemType);
       return candidates.find((candidate) => candidate !== currentEngine && !attemptedEngines.has(candidate)) || null;
+    },
+    canUseMpegTsMse(url, sourceType, itemType = this.currentItemType) {
+      return Boolean(
+        Platform.isWebOS() &&
+        this.normalizeMimeType(sourceType) === "video/mp2t" &&
+        !this.isLivePlaybackItemType(itemType) &&
+        this.isRemoteDirectHttpSource(url) &&
+        !this.isEngineFsPlaybackUrl(url) &&
+        mpegTsMseEngine.isSupported()
+      );
     },
     isEngineFsPlaybackUrl(url = "") {
       try {
@@ -213,9 +228,21 @@ export function createPlayerControllerMethods12() {
       }
       this.dashInstance = null;
     },
+    teardownMpegTsPlayer() {
+      if (!this.mpegTsPlayer) {
+        return;
+      }
+      try {
+        this.mpegTsPlayer.destroy();
+      } catch (_) {
+        // Ignore MSE cleanup failures.
+      }
+      this.mpegTsPlayer = null;
+    },
     teardownAdaptiveInstances() {
       this.teardownHlsInstance();
       this.teardownDashInstance();
+      this.teardownMpegTsPlayer();
       if (!this.isUsingAvPlay()) {
         this.playbackEngine = "none";
       }

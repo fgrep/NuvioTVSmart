@@ -15,6 +15,7 @@ import { WatchProgressSyncService } from "../profile/watchProgressSyncService.js
 import { nativeVideoEngine } from "./engines/nativeVideoEngine.js";
 import { hlsJsEngine } from "./engines/hlsJsEngine.js";
 import { dashJsEngine } from "./engines/dashJsEngine.js";
+import { mpegTsMseEngine } from "./engines/mpegTsMseEngine.js";
 import { resolvePlatformAvplayEngine } from "./engines/platformAvplayEngine.js";
 import { isTerminalHlsHttpStatus } from "./hlsNetworkErrorPolicy.js";
 import { isShortPlaceholderDuration } from "./naturalPlaybackCompletion.js";
@@ -83,6 +84,7 @@ export {
   nativeVideoEngine,
   hlsJsEngine,
   dashJsEngine,
+  mpegTsMseEngine,
   resolvePlatformAvplayEngine,
   isTerminalHlsHttpStatus,
   isShortPlaceholderDuration,
@@ -285,6 +287,7 @@ export const PlayerController = {
   visibilityFlushHandler: null,
   hlsInstance: null,
   dashInstance: null,
+  mpegTsPlayer: null,
   playbackEngine: "none",
   currentPlaybackIsLive: false,
   avplayActive: false,

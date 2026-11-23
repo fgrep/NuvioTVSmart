@@ -116,13 +116,27 @@ export function createPlayerControllerMethods14() {
         return false;
       }
     },
+    // The MPEG-TS MSE engine publishes its AAC streams through the same audio-track accessors as hls.js.
     getHlsAudioTracks() {
+      if (this.mpegTsPlayer) {
+        return this.mpegTsPlayer.getAudioTracks();
+      }
       return hlsJsEngine.getAudioTracks(this.hlsInstance);
     },
     getSelectedHlsAudioTrackIndex() {
+      if (this.mpegTsPlayer) {
+        return this.mpegTsPlayer.getSelectedAudioTrackIndex();
+      }
       return hlsJsEngine.getSelectedAudioTrackIndex(this.hlsInstance);
     },
     setHlsAudioTrack(index) {
+      if (this.mpegTsPlayer) {
+        const switched = this.mpegTsPlayer.setAudioTrack(Number(index));
+        if (switched) {
+          this.emitVideoEvent("hlstrackschanged", { playbackEngine: "mpegts-mse" });
+        }
+        return switched;
+      }
       const applied = hlsJsEngine.setAudioTrack(this.hlsInstance, index);
       if (applied) {
         this.emitVideoEvent("hlstrackschanged", { playbackEngine: "hls.js" });

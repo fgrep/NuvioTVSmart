@@ -135,6 +135,9 @@ export function readPlaybackMediaInfo(controller) {
     const track = dash.getCurrentTrackFor?.("audio") || {};
     const audioRepresentation = dash.getCurrentRepresentationForType?.("audio") || {};
     audio = { ...track, codec: audioRepresentation.codecs || track.codec, channels: track.audioChannelConfiguration?.[0]?.value };
+  } else if (controller.mpegTsPlayer) {
+    // The MSE engine re-muxes the AAC stream into a single track, so the element's audioTracks are empty.
+    audio = controller.mpegTsPlayer.getAudioTracks().find((track) => track.enabled) || {};
   } else {
     audio = Array.from(video?.audioTracks || []).find((track) => track.enabled || track.selected) || {};
   }
