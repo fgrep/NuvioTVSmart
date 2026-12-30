@@ -1,5 +1,6 @@
 import { I18n } from "../../../i18n/index.js";
 import { ScreenUtils } from "../../navigation/screen.js";
+import { scrollFocusedIntoContainer } from "../../navigation/scrollFocusedIntoContainer.js";
 
 const SECTIONS = [
   {
@@ -25,6 +26,7 @@ const SECTIONS = [
       ["hls.js 1.7.3", "https://github.com/video-dev/hls.js", "Apache-2.0"],
       ["dash.js 5.2.1", "https://github.com/Dash-Industry-Forum/dash.js", "BSD-3-Clause"],
       ["JSZip 3.10.2", "https://github.com/Stuk/jszip", "MIT OR GPL-3.0-or-later"],
+      ["pako 1.0.11", "https://github.com/nodeca/pako", "MIT"],
       ["libbitsub 1.12.1", "https://github.com/altqx/libbitsub", "MIT"]
     ]
   }
@@ -91,22 +93,14 @@ export const LicensesAttributionsScreen = {
   revealFocused() {
     const scroller = this.container?.querySelector(".licenses-screen");
     const row = this.container?.querySelector(".focusable.focused");
-    if (
-      !scroller ||
-      !row ||
-      typeof scroller.getBoundingClientRect !== "function" ||
-      typeof row.getBoundingClientRect !== "function"
-    ) {
+    if (!scroller || !row) {
       return;
     }
-    const view = scroller.getBoundingClientRect();
-    const rect = row.getBoundingClientRect();
-    const margin = 8;
-    if (rect.top < view.top + margin) {
-      scroller.scrollTop += rect.top - view.top - margin;
-    } else if (rect.bottom > view.bottom - margin) {
-      scroller.scrollTop += rect.bottom - view.bottom + margin;
-    }
+    const firstRow = this.container?.querySelector(".focusable");
+    scrollFocusedIntoContainer(scroller, row, {
+      pad: 8,
+      isTopRow: Boolean(firstRow && row === firstRow)
+    });
   },
 
   cleanup() {

@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function createPlayerScreenMethods56() {
@@ -34,7 +33,7 @@ export function createPlayerScreenMethods56() {
               <span>${escapeHtml(t("subtitle_loading_builtin", {}, "Loading subtitle tracks..."))}</span>
             </div>
           `
-          : `<div class="player-dialog-empty">${escapeHtml(t("subtitle_none", {}, "No subtitles"))}</div>`;
+          : `<div class="player-dialog-empty">${escapeHtml(t("subtitle_no_subtitles_found", {}, "No subtitles found"))}</div>`;
       }
 
       const optionKeys = this.getSubtitleOptionKeys(options);

@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./authQrSignInScreen.js";
 
 export function createAuthQrSignInScreenMethods01() {
@@ -123,7 +122,6 @@ export function createAuthQrSignInScreenMethods01() {
               <div class="qr-card">
                 <header class="qr-card-header">
                   <h2 class="qr-card-title">${I18n.t("auth.qr.cardTitle")}</h2>
-                  <p id="qr-card-subtitle" class="qr-card-subtitle">${this.getCardSubtitle()}</p>
                 </header>
 
                 <p class="qr-login-instruction">

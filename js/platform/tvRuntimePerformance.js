@@ -21,6 +21,15 @@ const WEBOS_RELEASE_YEARS = Object.freeze({
   6: 2021
 });
 let cachedProfile = null;
+// Set by the frame-pace watcher in app.js while the app runs: "full" when the
+// TV showed headroom, "constrained" when it fell behind. It overrides the
+// stored measurement and the RAM rule, never the generation rule.
+let sessionTier = null;
+
+export function setSessionTvTier(tier) {
+  sessionTier = tier === "full" || tier === "constrained" ? tier : null;
+  cachedProfile = null;
+}
 
 function parseVersionParts(value) {
   const match = String(value || "")
@@ -120,7 +129,7 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
 
   const isWebOS = Platform.isWebOS();
   const isTizen = Platform.isTizen();
-  const isTvRuntime = isWebOS || isTizen;
+  const isTvRuntime = isWebOS || isTizen || ["vega", "vidaa"].includes(Platform.getName());
   let chromiumMajorVersion = readChromiumMajorVersion();
   if (!isTvRuntime) {
     cachedProfile = Object.freeze({
@@ -146,6 +155,12 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
     chromiumMajorVersion = Number(capabilities?.chromiumMajorVersion || chromiumMajorVersion);
   }
 
+  if (Platform.getName() === "vidaa") {
+    // VIDAA exposes no model year. Start as a modern TV: the frame-pace watcher
+    // (tvAdaptiveTier.js) lowers the tier when the TV cannot keep up.
+    tvYear = 2022;
+  }
+
   const { modernTvYear, modernChromiumMajor } = TV_RUNTIME_PERFORMANCE_THRESHOLDS;
   const tvYearKnown = tvYear > 0;
   const chromiumVersionKnown = chromiumMajorVersion > 0;
@@ -159,15 +174,17 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
   const lowMemoryTv = isLowMemoryDevice(getDeviceMemoryGb());
   // What the TV was measured to deliver decides after its generation does:
   // see tvAdaptiveTier.js. The forced tier is a test hook; "full" only drops
-  // the generation rule, so a slow set is still measured and moved back.
+  // the generation and RAM rules, so a slow set is still measured and moved back.
   const forcedTier = readForcedTvTier();
   const appVersion = typeof __NUVIO_APP_VERSION__ !== "undefined" ? __NUVIO_APP_VERSION__ : "0.0.0";
-  const isMeasuredSlow = readMeasuredTvTier(appVersion) === "constrained";
+  const isMeasuredSlow =
+    sessionTier === "constrained" ||
+    (sessionTier !== "full" && readMeasuredTvTier(appVersion) === "constrained");
   const legacyRuntime = forcedTier === "full" ? false : isLegacyTvRuntime;
 
   cachedProfile = Object.freeze({
     isTvRuntime: true,
-    platform: isWebOS ? "webos" : "tizen",
+    platform: Platform.getName(),
     tvYear,
     chromiumMajorVersion,
     tvYearKnown,
@@ -175,7 +192,10 @@ export function getTvRuntimePerformanceProfile({ forceRefresh = false } = {}) {
     isLegacyTvRuntime: legacyRuntime,
     isMeasuredSlow,
     isPerformanceConstrained: Boolean(
-      forcedTier === "constrained" || legacyRuntime || lowMemoryTv || isMeasuredSlow
+      forcedTier === "constrained" ||
+      legacyRuntime ||
+      (lowMemoryTv && forcedTier !== "full" && sessionTier !== "full") ||
+      isMeasuredSlow
     )
   });
   return cachedProfile;
@@ -199,25 +219,4 @@ export function getTvArtworkPixelRatio() {
   const measured = viewportWidth > 0 && screenWidth > 0 ? screenWidth / viewportWidth : 1;
   const reported = Number(globalThis.devicePixelRatio) || 1;
   return Math.min(Math.max(Math.min(measured, reported), 1), 2);
-}
-
-// Android keeps the current hero scene alive while the next artwork is being
-// prepared, then crossfades the settled scene. On constrained TV runtimes
-// (including unidentified ones, which fail closed to constrained) and on all
-// Samsung Tizen TVs, avoid allocating a second full-screen artwork layer:
-// the Web fallback still waits for the asset and fades it in, but keeps only
-// one image layer alive.
-export function getTvHeroTransitionMode(profile = getTvRuntimePerformanceProfile()) {
-  if (profile?.isTvRuntime && profile.isPerformanceConstrained) {
-    return "single-layer";
-  }
-  try {
-    if (
-      globalThis?.document?.body?.classList?.contains("legacy-tizen") ||
-      globalThis?.document?.documentElement?.classList?.contains("legacy-tizen")
-    ) {
-      return "single-layer";
-    }
-  } catch (_) {}
-  return "crossfade";
 }

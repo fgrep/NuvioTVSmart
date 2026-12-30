@@ -1,3 +1,4 @@
+import { TizenCapabilities } from "../../platform/tizen/tizenCapabilities.js";
 import { AuthManager } from "../auth/authManager.js";
 import { watchProgressRepository } from "../../data/repository/watchProgressRepository.js";
 import { SupabaseApi } from "../../data/remote/supabase/supabaseApi.js";
@@ -10,6 +11,7 @@ import { TraktSettingsStore, WatchProgressSource } from "../../data/local/traktS
 import { getSyncClientId } from "../sync/syncClientIdentity.js";
 import { isSyncBackoffActive } from "../sync/syncBackoffPolicy.js";
 import { isDeviceLocalWatchId } from "./syncLocalIds.js";
+import { isWatchProgressCompleted } from "../../domain/model/watchProgress.js";
 
 const PULL_RPC = "sync_pull_watch_progress";
 const PUSH_RPC = "sync_push_watch_progress";
@@ -21,8 +23,8 @@ const MIN_PROGRESS_SYNC_DURATION_MS = 60000;
 const MAX_AMBIGUOUS_SECONDS_PROGRESS_VALUE = 8 * 60 * 60;
 const MAX_REASONABLE_PROGRESS_DURATION_MS = 24 * 60 * 60 * 1000;
 
-let activePushPromise = null;
-let pushAgainRequested = false;
+const activePushByProfile = new Map();
+const pushAgainRequestedByProfile = new Set();
 const pushStateByProfile = new Map();
 let lastPullStatus = "idle";
 let lastPullHadUnsynced = false;
@@ -368,12 +370,15 @@ function resolveProfileId(profileId = null) {
   return 1;
 }
 
-function shouldUseSupabaseWatchProgressSync() {
-  const source = TraktSettingsStore.get().watchProgressSource || WatchProgressSource.TRAKT;
+function shouldUseSupabaseWatchProgressSync(profileId = null) {
+  const resolvedProfileId = resolveProfileId(profileId);
+  const source =
+    TraktSettingsStore.getForProfile(resolvedProfileId).watchProgressSource ||
+    WatchProgressSource.TRAKT;
   const providerSelected =
-    (TraktAuthStore.isAuthenticated() && source === WatchProgressSource.TRAKT) ||
-    (SimklAuthStore.isAuthenticated() && source === WatchProgressSource.SIMKL) ||
-    (MdbListAccount.connected() && source === WatchProgressSource.MDBLIST);
+    (TraktAuthStore.isAuthenticated(resolvedProfileId) && source === WatchProgressSource.TRAKT) ||
+    (SimklAuthStore.isAuthenticated(resolvedProfileId) && source === WatchProgressSource.SIMKL) ||
+    (MdbListAccount.connected(resolvedProfileId) && source === WatchProgressSource.MDBLIST);
   return !providerSelected;
 }
 
@@ -396,14 +401,23 @@ function toNonNegativeIntegerOrNull(value) {
   return Math.trunc(n);
 }
 
+// The server keys a row by content_s{season}e{episode} whenever both are set,
+// so a movie stored with season 0 / episode 0 collides with its own row and the
+// whole batch fails. Send the pair only when it names a real episode, matching
+// the local progress key.
+function toRemoteEpisodePair(item = {}) {
+  const episode = toPositiveIntegerOrNull(item.episode);
+  const season = episode == null ? null : toNonNegativeIntegerOrNull(item.season);
+  return { season, episode };
+}
+
 function toRemoteVideoId(item = {}) {
   const explicitVideoId = String(item.videoId || "").trim();
   const contentId = String(item.contentId || "").trim();
   if (explicitVideoId && explicitVideoId !== "main" && explicitVideoId !== contentId) {
     return explicitVideoId;
   }
-  const season = toNonNegativeIntegerOrNull(item.season);
-  const episode = toPositiveIntegerOrNull(item.episode);
+  const { season, episode } = toRemoteEpisodePair(item);
   if (season != null || episode != null) {
     return `${SYNTHETIC_EPISODE_VIDEO_PREFIX}${season || 0}:${episode || 0}`;
   }
@@ -460,6 +474,9 @@ function coalesceSyncItems(items = []) {
 }
 
 function isSyncableProgressItem(item = {}) {
+  if (isWatchProgressCompleted(item)) {
+    return true;
+  }
   const durationMs = Number(item?.durationMs || 0);
   return (
     !Number.isFinite(durationMs) || durationMs <= 0 || durationMs >= MIN_PROGRESS_SYNC_DURATION_MS
@@ -518,8 +535,7 @@ function buildRemoteProgressEntries(items = []) {
       content_id: item.contentId,
       content_type: item.contentType || "movie",
       video_id: toRemoteVideoId(item),
-      season: item.season == null ? null : Number(item.season),
-      episode: item.episode == null ? null : Number(item.episode),
+      ...toRemoteEpisodePair(item),
       position: Math.max(0, Math.trunc(Number(item.positionMs || 0))),
       duration: Math.max(0, Math.trunc(Number(item.durationMs || 0))),
       last_watched: Number(item.updatedAt || Date.now()),
@@ -640,7 +656,48 @@ async function pushOnce(profileId = null) {
   }
 }
 
+async function pushLatestOnce(profileId = null, requestOptions = {}) {
+  try {
+    if (!AuthManager.isAuthenticated || isSyncBackoffActive()) {
+      return false;
+    }
+    const resolvedProfileId = resolveProfileId(profileId);
+    if (!shouldUseSupabaseWatchProgressSync(resolvedProfileId)) {
+      return false;
+    }
+    const latest = coalesceSyncItems(await watchProgressRepository.getAll(resolvedProfileId)).find(
+      (item) => isSyncableProgressItem(item) && !isDeviceLocalWatchId(item.contentId)
+    );
+    if (!latest) {
+      return false;
+    }
+    await SupabaseApi.rpc(
+      PUSH_RPC,
+      {
+        p_profile_id: resolvedProfileId,
+        p_entries: buildRemoteProgressEntries([latest]),
+        p_origin_client_id: getSyncClientId()
+      },
+      true,
+      requestOptions
+    );
+    return true;
+  } catch (error) {
+    console.warn("Watch progress single push failed", error);
+    return false;
+  }
+}
+
 export const WatchProgressSyncService = {
+  // Like Android's pushSingleToRemote: send only the most recent entry, so a
+  // playback checkpoint or a TV switching off does not wait on the full set.
+  pushLatest(profileId = null, { keepalive = false } = {}) {
+    if (!keepalive) return pushLatestOnce(profileId);
+    // Tizen 5 rejects keepalive requests requiring a CORS preflight before sending the RPC.
+    const { isTizen, tizenMajorVersion } = TizenCapabilities.get();
+    return pushLatestOnce(profileId, isTizen && tizenMajorVersion === 5 ? {} : { keepalive: true });
+  },
+
   getLastPullStatus() {
     return lastPullStatus;
   },
@@ -675,11 +732,11 @@ export const WatchProgressSyncService = {
         lastPullStatus = "signed-out";
         return [];
       }
-      if (!shouldUseSupabaseWatchProgressSync()) {
+      const resolvedProfileId = resolveProfileId(profileId);
+      if (!shouldUseSupabaseWatchProgressSync(resolvedProfileId)) {
         lastPullStatus = "skipped";
         return [];
       }
-      const resolvedProfileId = resolveProfileId(profileId);
       localItems = await watchProgressRepository.getAll(resolvedProfileId);
       const pendingDeleteKeys = readPendingDeleteKeys(resolvedProfileId);
       const localKeys = new Set(localItems.map((item) => progressKey(item)));
@@ -775,22 +832,27 @@ export const WatchProgressSyncService = {
     if (isSyncBackoffActive()) {
       return false;
     }
-    if (activePushPromise) {
-      pushAgainRequested = true;
-      return activePushPromise;
-    }
     const resolvedProfileId = resolveProfileId(profileId);
-    activePushPromise = (async () => {
+    const activePromise = activePushByProfile.get(resolvedProfileId);
+    if (activePromise) {
+      pushAgainRequestedByProfile.add(resolvedProfileId);
+      return activePromise;
+    }
+    const nextPromise = (async () => {
       let lastResult = false;
       do {
-        pushAgainRequested = false;
+        pushAgainRequestedByProfile.delete(resolvedProfileId);
         lastResult = await pushOnce(resolvedProfileId);
-      } while (pushAgainRequested);
+      } while (pushAgainRequestedByProfile.has(resolvedProfileId));
       return lastResult;
     })().finally(() => {
-      activePushPromise = null;
+      if (activePushByProfile.get(resolvedProfileId) === nextPromise) {
+        activePushByProfile.delete(resolvedProfileId);
+      }
+      pushAgainRequestedByProfile.delete(resolvedProfileId);
     });
-    return activePushPromise;
+    activePushByProfile.set(resolvedProfileId, nextPromise);
+    return nextPromise;
   },
 
   async deleteItems(items = [], profileId = null) {
@@ -803,7 +865,7 @@ export const WatchProgressSyncService = {
       if (!AuthManager.isAuthenticated) {
         return false;
       }
-      if (!shouldUseSupabaseWatchProgressSync()) {
+      if (!shouldUseSupabaseWatchProgressSync(resolvedProfileId)) {
         return true;
       }
       addPendingDeleteKeys(resolvedProfileId, keys);

@@ -1,6 +1,6 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./metaDetailsScreenContext.js";
 import { addonEpisodeAirDates } from "../../../data/repository/episodeRatingsAlignment.js";
+import { withResolvedTrailerSource } from "../../../core/media/trailerApi.js";
 
 export function createMetaDetailsScreenMethods06() {
   const {
@@ -11,7 +11,7 @@ export function createMetaDetailsScreenMethods06() {
     TMDB_API_KEY,
     TMDB_BASE_URL,
     isSeriesDetailMeta,
-    resolveMetaImdbId,
+    isSeriesLikeType,
     resolveMetaTmdbId,
     extractCast,
     mergeGenreLists,
@@ -34,6 +34,7 @@ export function createMetaDetailsScreenMethods06() {
         if (!tmdbId) {
           return meta;
         }
+        this.detailTmdbId = tmdbId;
         const isSeries = isSeriesDetailMeta(meta, meta?.videos || this.episodes);
         const [enrichment, episodeMap] = await Promise.all([
           TmdbMetadataService.fetchEnrichment({
@@ -44,7 +45,7 @@ export function createMetaDetailsScreenMethods06() {
             console.warn("Meta TMDB enrichment failed", error);
             return null;
           }),
-          settings.useEpisodes && isSeries
+          (settings.useEpisodes || settings.useSeasonPosters) && isSeries
             ? TmdbMetadataService.fetchEpisodeEnrichment({
                 tmdbId,
                 seasonNumbers: (Array.isArray(meta.videos) ? meta.videos : [])
@@ -55,7 +56,7 @@ export function createMetaDetailsScreenMethods06() {
             : new Map()
         ]);
         const videos =
-          episodeMap.size && Array.isArray(meta.videos)
+          settings.useEpisodes && episodeMap.size && Array.isArray(meta.videos)
             ? meta.videos.map((video) => {
                 const key =
                   Number(video?.season ?? NaN) >= 0 && Number(video?.episode || 0) > 0
@@ -160,7 +161,7 @@ export function createMetaDetailsScreenMethods06() {
       if (!name) {
         return null;
       }
-      const type = contentType === "series" || contentType === "tv" ? "tv" : "movie";
+      const type = isSeriesLikeType(contentType) ? "tv" : "movie";
       const releaseYear = String(meta?.releaseInfo || "").match(/\b(19|20)\d{2}\b/)?.[0] || "";
       const yearParam = releaseYear
         ? type === "tv"
@@ -182,7 +183,7 @@ export function createMetaDetailsScreenMethods06() {
         return [];
       }
       const contentType = String(meta?.type || this.params?.itemType || "movie").toLowerCase();
-      const normalizedType = contentType === "tv" ? "series" : contentType;
+      const normalizedType = isSeriesLikeType(contentType) ? "series" : contentType;
       let tmdbId = await TmdbService.ensureTmdbId(meta?.id, normalizedType);
       if (!tmdbId) {
         tmdbId = await this.searchTmdbIdByTitle(meta, normalizedType);
@@ -203,7 +204,14 @@ export function createMetaDetailsScreenMethods06() {
         if (!meta?.id || !episodes?.length) {
           return {};
         }
-        const imdbId = resolveMetaImdbId(meta, this.params);
+        // Anime has no TMDB/IMDb episode ratings (Android).
+        if (
+          String(meta?.type || "")
+            .trim()
+            .toLowerCase() === "anime"
+        ) {
+          return {};
+        }
         const knownTmdbId = resolveMetaTmdbId(meta, this.params);
         const tmdbId =
           knownTmdbId ||
@@ -212,11 +220,10 @@ export function createMetaDetailsScreenMethods06() {
             // enrichment, matching Android TV's detail-screen behavior.
             requireEnabled: false
           }));
-        if (!imdbId && !tmdbId) {
+        if (!tmdbId) {
           return {};
         }
         return await imdbEpisodeRatingsRepository.getEpisodeRatings({
-          imdbId,
           tmdbId,
           // The add-on episodes shown here, so ratings follow its season split (Android).
           addonEpisodes: addonEpisodeAirDates(episodes)
@@ -232,8 +239,12 @@ export function createMetaDetailsScreenMethods06() {
       }
       const settings = TmdbSettingsStore.get();
       const fallbackSource = resolveTrailerSource(meta);
+      const trailerHints = {
+        title: String(meta?.name || "").trim(),
+        year: String(meta?.releaseInfo || "").match(/\b(19|20)\d{2}\b/)?.[0] || ""
+      };
       if (!settings.enabled || !settings.useTrailers || !TMDB_API_KEY) {
-        return fallbackSource;
+        return withResolvedTrailerSource(fallbackSource, trailerHints);
       }
       const itemType = String(meta?.type || this.params?.itemType || "movie");
       const resolutionKey = [meta?.id, itemType, settings.language, settings.enabled, settings.useTrailers].join("|");
@@ -245,7 +256,7 @@ export function createMetaDetailsScreenMethods06() {
           return this.trailerSourceResolutionResult;
         }
       }
-      const resolutionPromise = resolveTmdbTrailerSource(meta, itemType);
+      const resolutionPromise = resolveTmdbTrailerSource(meta, itemType).then((source) => withResolvedTrailerSource(source, trailerHints));
       this.trailerSourceResolutionKey = resolutionKey;
       this.trailerSourceResolutionPromise = resolutionPromise;
       try {
@@ -271,6 +282,9 @@ export function createMetaDetailsScreenMethods06() {
       this.trailerSource = nextSource;
       if (!this.isTrailerPlaying) {
         this.updateRenderedDetailSections(this.meta || meta);
+        if (!this.trailerAutoplayTimer && this.trailerSource) {
+          this.restartTrailerAutoplayTimer();
+        }
       }
     },
     flattenStreams(streamResult) {

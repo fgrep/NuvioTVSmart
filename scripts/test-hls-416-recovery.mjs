@@ -14,7 +14,9 @@ const HLS_EVENTS = {
   MEDIA_ATTACHED: "mediaAttached",
   MANIFEST_LOADED: "manifestLoaded",
   MANIFEST_PARSED: "manifestParsed",
-  FRAG_BUFFERED: "fragBuffered"
+  FRAG_BUFFERED: "fragBuffered",
+  BUFFER_CODECS: "bufferCodecs",
+  BUFFER_APPENDED: "bufferAppended"
 };
 
 class FakeHls {
@@ -175,10 +177,11 @@ test("audio append failures stop counting as soon as a fragment is buffered", ()
   assert.equal(controller.hlsInstance, hls);
 });
 
-test("an audio append failure while media is already buffered is left to hls.js", () => {
+test("an audio append failure while media is already playing is left to hls.js", () => {
   const controller = createController();
   const hls = startPlayback(controller);
-  controller.video.readyState = 2;
+  controller.video.readyState = 3;
+  controller.video.currentTime = 12;
 
   emitAudioAppendFailure(hls);
   emitAudioAppendFailure(hls);
@@ -186,4 +189,70 @@ test("an audio append failure while media is already buffered is left to hls.js"
 
   assert.equal(controller.events.length, 0);
   assert.equal(controller.hlsInstance, hls);
+});
+
+// hls.js 1.7.4 reports the failed audio pipeline with details the old
+// audio-only rule did not match, so the player waited for the retry ladder
+// instead of running the engine ladder (#1853).
+test("media errors before playback starts surface whatever the detail", () => {
+  const controller = createController();
+  const hls = startPlayback(controller);
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    assert.equal(controller.events.length, 0, "the first retries stay with hls.js");
+    hls.emit(HLS_EVENTS.ERROR, {
+      fatal: false,
+      type: FakeHls.ErrorTypes.MEDIA_ERROR,
+      details: "bufferAppendNoProgress",
+      sourceBufferName: "audio"
+    });
+  }
+
+  assert.equal(controller.lastPlaybackErrorCode, 3);
+  assert.equal(controller.hlsInstance, null);
+  assert.equal(controller.events.length, 1);
+  assert.equal(controller.events[0].detail.hlsErrorDetails, "bufferAppendNoProgress");
+});
+
+test("a buffering stall is not counted as an unplayable pipeline", () => {
+  const controller = createController();
+  const hls = startPlayback(controller);
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    hls.emit(HLS_EVENTS.ERROR, {
+      fatal: false,
+      type: FakeHls.ErrorTypes.MEDIA_ERROR,
+      details: "bufferStalledError"
+    });
+  }
+
+  assert.equal(controller.events.length, 0);
+  assert.equal(controller.hlsInstance, hls);
+});
+
+const mainFragment = { frag: { type: "main" } };
+
+test("a live channel whose video never buffers leaves hls.js (#2340)", () => {
+  const controller = createController();
+  const hls = startPlayback(controller);
+  hls.emit(HLS_EVENTS.BUFFER_CODECS, { audio: {}, video: {} });
+  hls.emit(HLS_EVENTS.BUFFER_APPENDED, {
+    timeRanges: { audio: { length: 1 }, video: { length: 0 } }
+  });
+  hls.emit(HLS_EVENTS.FRAG_BUFFERED, mainFragment);
+  assert.equal(controller.events.length, 0);
+  hls.emit(HLS_EVENTS.FRAG_BUFFERED, mainFragment);
+  assert.equal(controller.events[0].detail.hlsErrorDetails, "videoNotBuffered");
+  assert.equal(controller.lastPlaybackErrorCode, 3);
+});
+
+test("buffered video and audio-only channels stay on hls.js", () => {
+  for (const video of [{ length: 1 }, undefined]) {
+    const controller = createController();
+    const hls = startPlayback(controller);
+    hls.emit(HLS_EVENTS.BUFFER_CODECS, video ? { video: {} } : { audio: {} });
+    hls.emit(HLS_EVENTS.BUFFER_APPENDED, { timeRanges: { audio: { length: 1 }, video } });
+    for (let count = 0; count < 4; count += 1) hls.emit(HLS_EVENTS.FRAG_BUFFERED, mainFragment);
+    assert.equal(controller.events.length, 0);
+  }
 });

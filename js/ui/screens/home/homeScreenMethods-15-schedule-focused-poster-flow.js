@@ -13,10 +13,12 @@ export function createHomeScreenMethods15() {
 
   return {
     scheduleFocusedPosterFlow(node, { deferUntilVerticalSettle = false } = {}) {
-      if (this.layoutMode !== "modern") {
+      if (this.layoutMode !== "modern" && this.layoutMode !== "classic") {
         return;
       }
       this.cancelFocusedPosterFlow();
+      // Android expands catalog posters only: a focused collection folder keeps its shape and
+      // just swaps the backdrop and the focus GIF.
       if (this.isCollectionFolderNode(node)) {
         this.clearFocusedPosterFlowState();
         this.collapseFocusedPoster(this.expandedPosterNode, {
@@ -34,7 +36,7 @@ export function createHomeScreenMethods15() {
         this.collapseFocusedPoster();
         return;
       }
-      if (!this.isModernPosterNode(node)) {
+      if (!this.isExpandablePosterNode(node)) {
         this.clearFocusedPosterFlowState();
         this.collapseFocusedPoster();
         return;
@@ -126,21 +128,6 @@ export function createHomeScreenMethods15() {
           console.warn("Focused poster flow failed", error);
         });
       }, delayMs);
-    },
-    resetFocusedPosterFlow(node) {
-      if (this.layoutMode !== "modern") {
-        return;
-      }
-      this.cancelFocusedPosterFlow();
-      this.clearFocusedPosterFlowState();
-      if (this.isModernPosterNode(node)) {
-        this.collapseFocusedPoster(node, {
-          preserveHeroMedia: this.shouldPreserveCollectionHeroMedia(node)
-        });
-        this.scheduleFocusedPosterFlow(node);
-        return;
-      }
-      this.collapseFocusedPoster();
     },
     cancelModernSidebarPillAutoCollapse() {
       if (!this.modernSidebarPillAutoCollapseTimer) {
@@ -285,9 +272,6 @@ export function createHomeScreenMethods15() {
       const vertical = direction === "down" && isLandscape ? Math.max(0, Number(expandedFrame?.offsetHeight || 0) - collapsedHeight) : 0;
 
       return { horizontal: 0, vertical };
-    },
-    getModernVerticalScrollOffset(main) {
-      return Math.max(10, Math.min(18, Math.round(Number(main?.clientHeight || 0) * 0.025)));
     },
     getModernTrackAlignedScrollTarget(target, layoutAdjustment = 0) {
       const track = target?.closest?.(".home-track, .home-grid-track");

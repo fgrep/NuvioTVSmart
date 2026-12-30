@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function createPlayerScreenMethods16() {
@@ -21,22 +20,24 @@ export function createPlayerScreenMethods16() {
       }
       const loadingMeta = this.getLoadingOverlayMeta();
       const identity = this.uiRefs?.loadingIdentity;
-      const logo = this.uiRefs?.loadingLogo;
+      const logoTargets = [this.uiRefs?.loadingLogoBase, this.uiRefs?.loadingLogoFill].filter(Boolean);
       const title = this.uiRefs?.loadingTitle;
       const subtitle = this.uiRefs?.loadingSubtitle;
       if (identity) {
         identity.classList.toggle("has-logo", Boolean(loadingMeta.logoUrl));
       }
-      if (logo) {
+      logoTargets.forEach((logo, index) => {
         if (loadingMeta.logoUrl) {
           if (logo.getAttribute("src") !== loadingMeta.logoUrl) {
             logo.setAttribute("src", loadingMeta.logoUrl);
           }
-          logo.setAttribute("alt", loadingMeta.title || "logo");
+          if (index === 0) {
+            logo.setAttribute("alt", loadingMeta.title || "logo");
+          }
         } else {
           logo.removeAttribute("src");
         }
-      }
+      });
       if (title) {
         title.textContent = loadingMeta.title || this.params?.playerTitle || this.params?.itemTitle || this.params?.itemId || "Nuvio";
       }
@@ -80,7 +81,8 @@ export function createPlayerScreenMethods16() {
         return "";
       }
       const peers = Number.isFinite(Number(snapshot.peers)) ? Math.max(0, Math.trunc(Number(snapshot.peers))) : 0;
-      const seeds = Number.isFinite(Number(snapshot.seeds)) ? Math.max(0, Math.trunc(Number(snapshot.seeds))) : null;
+      const seeds =
+        snapshot.seeds != null && Number.isFinite(Number(snapshot.seeds)) ? Math.max(0, Math.trunc(Number(snapshot.seeds))) : null;
       const peerInfo = seeds != null ? t("player_torrent_peer_info", [seeds, peers], `${seeds} seeds · ${peers} peers`) : `${peers} peers`;
       const speed = formatBytesPerSecond(snapshot.downloadSpeed);
       if (!this.hasPresentedPlaybackFrame) {
@@ -92,7 +94,7 @@ export function createPlayerScreenMethods16() {
     getTorrentOverlayData(stats = null) {
       // These TV runtimes expose P2P/EngineFS stats through the runtime,
       // so the overlay stays shared across WebOS and Tizen.
-      const supportsP2pStatsOverlay = Environment.isWebOS() || Environment.isTizen();
+      const supportsP2pStatsOverlay = Environment.isTv();
       if (
         !supportsP2pStatsOverlay ||
         !this.currentEngineFsStream ||
@@ -109,7 +111,8 @@ export function createPlayerScreenMethods16() {
       const downloadSpeed = formatBytesPerSecond(snapshot.downloadSpeed);
       const uploadSpeed = formatBytesPerSecond(snapshot.uploadSpeed);
       const peers = Number.isFinite(Number(snapshot.peers)) ? Math.max(0, Math.trunc(Number(snapshot.peers))) : 0;
-      const seeds = Number.isFinite(Number(snapshot.seeds)) ? Math.max(0, Math.trunc(Number(snapshot.seeds))) : null;
+      const seeds =
+        snapshot.seeds != null && Number.isFinite(Number(snapshot.seeds)) ? Math.max(0, Math.trunc(Number(snapshot.seeds))) : null;
       const progress = Number(snapshot.progress);
       const progressPercent =
         Number.isFinite(progress) && progress > 0 ? (progress <= 1 ? progress * 100 : progress <= 100 ? progress : null) : null;
@@ -186,6 +189,7 @@ export function createPlayerScreenMethods16() {
       this.startupErrorMessage = "";
       this.startupErrorMediaCode = 0;
       this.startupErrorDetails = [];
+      this.startupErrorFocusIndex = 0;
       this.renderStartupErrorOverlay();
     },
     getPlaybackErrorCodeLabel(mediaErrorCode = 0) {
@@ -246,30 +250,11 @@ export function createPlayerScreenMethods16() {
       if (!hasDifferentActivePlayback) {
         this.clearPlaybackStallGuard();
         this.releaseStartupAudioGate({ resume: false });
-      }
-      if (!this.hasPresentedPlaybackFrame || !hasDifferentActivePlayback) {
-        if (!this.hasPresentedPlaybackFrame) {
-          this.showStartupError(message, {
-            streamCandidate: sourceCandidate,
-            playbackUrl: normalizedUrl,
-            reason
-          });
-        } else {
-          this.loadingVisible = false;
-          this.bufferingActive = false;
-          this.paused = true;
-          this.dismissPauseOverlay();
-          this.updateLoadingVisibility();
-          this.updateMediaSessionPlaybackState();
-          this.setControlsVisible(true, { focus: false });
-          this.sourcesError = this.formatPlaybackErrorForSources(message, {
-            streamCandidate: sourceCandidate,
-            playbackUrl: normalizedUrl,
-            reason
-          });
-          this.renderSourcesPanel();
-          this.updateUiTick();
-        }
+        this.showStartupError(message, {
+          streamCandidate: sourceCandidate,
+          playbackUrl: normalizedUrl,
+          reason
+        });
       } else {
         // A user can select an already expired source while another source is
         // still playing. Keep the active playback untouched and only report the

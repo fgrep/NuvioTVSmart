@@ -1,4 +1,5 @@
 import { LocalStore } from "../storage/localStore.js";
+import { isPackedProfileEnvelope } from "../storage/profileEnvelopePacking.js";
 
 const PROFILE_SCOPED_VERSION = 1;
 
@@ -6,6 +7,7 @@ const ACCOUNT_LOCAL_STORAGE_KEYS = new Set([
   "profiles",
   "activeProfileId",
   "rememberLastProfile",
+  "startupSplashEnabled",
   "hasEverSelectedProfile",
   "installedAddonUrls",
   "installedAddonDisplayNames",
@@ -35,11 +37,20 @@ const ACCOUNT_LOCAL_STORAGE_KEYS = new Set([
   "homeContinueWatchingDisplaySnapshot",
   "homeContinueWatchingEnrichmentCache",
   "homeContinueWatchingNoNextUpSeeds",
+  "calendarSnapshots",
   "memberAccessCache",
   "manualSyncCode",
   "pluginSources",
   "pluginsEnabled",
   "pluginState:migrationComplete",
+  "addonManifestCacheV2",
+  "streamLinkCache",
+  "lastPlaybackStream",
+  "searchHistory",
+  "subtitleDelayPreferences",
+  "episodeShuffle",
+  "pluginProviderPlays",
+  "profileLockStateCache",
   "nuvioSyncBackoffState",
   "webos_last_resume_route"
 ]);
@@ -63,6 +74,9 @@ function isProfileScopedEnvelope(rawValue) {
 
   try {
     const value = JSON.parse(rawValue);
+    if (isPackedProfileEnvelope(value)) {
+      return true;
+    }
     return Boolean(
       value &&
       typeof value === "object" &&

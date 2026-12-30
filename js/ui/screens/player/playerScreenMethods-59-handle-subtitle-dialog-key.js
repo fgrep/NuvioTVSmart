@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function createPlayerScreenMethods59() {
@@ -12,6 +11,13 @@ export function createPlayerScreenMethods59() {
       const options = this.getSubtitleOptionsForLanguage(selectedLanguageKey);
       const styleItems = this.getSubtitleStyleControls();
       const styleItem = styleItems[this.subtitleStyleRailIndex];
+
+      if (this.subtitleOptionHoldPending && (keyCode === 37 || keyCode === 38 || keyCode === 39 || keyCode === 40)) {
+        if (this.subtitleOptionHoldPending.timer) {
+          clearTimeout(this.subtitleOptionHoldPending.timer);
+        }
+        this.subtitleOptionHoldPending = null;
+      }
 
       if (keyCode === 38) {
         if (this.subtitleFocusedRail === "language") {
@@ -136,6 +142,22 @@ export function createPlayerScreenMethods59() {
         if (this.subtitleFocusedRail === "options") {
           const option = options[this.subtitleOptionRailIndex];
           if (option?.entry) {
+            const autoSyncEnabled = this.getAutomaticSubtitleSyncSettings?.().enabled === true;
+            const isSelectedAddonOption = option.selected && (option.sourceType === "addon" || Boolean(option.entry?.track?.url));
+            if (autoSyncEnabled && isSelectedAddonOption) {
+              if (!this.subtitleOptionHoldPending) {
+                this.subtitleOptionHoldPending = {
+                  option,
+                  languageKey: selectedLanguageKey,
+                  longPressed: false,
+                  timer: setTimeout(() => {
+                    this.triggerSubtitleOptionLongPress?.();
+                  }, 500)
+                };
+              }
+              event?.preventDefault?.();
+              return true;
+            }
             this.selectSubtitleOption(option);
           }
           return true;
@@ -196,13 +218,18 @@ export function createPlayerScreenMethods59() {
         });
       });
 
+      // webOS leaves out the tracks it cannot decode, so an unsupported track shares
+      // its place with a native one only when the TV lists more than the decodable ones.
+      const decodableCount = this.embeddedAudioTracks.filter((track) => Number(track?.nativeTrackIndex) >= 0).length;
+      const nativeListsUnsupported = audioTracks.length > decodableCount;
+
       this.embeddedAudioTracks.forEach((track, index) => {
         const embeddedTrackIndex = Number(track?.embeddedTrackIndex);
         const normalizedEmbeddedIndex = Number.isFinite(embeddedTrackIndex) && embeddedTrackIndex >= 0 ? embeddedTrackIndex : index;
         const nativeTrackIndex = Number(track?.nativeTrackIndex);
         const representedByNativeIndex =
           Number.isFinite(nativeTrackIndex) && nativeTrackIndex >= 0 && nativeTrackIndex < audioTracks.length;
-        const representedByOrder = index < audioTracks.length;
+        const representedByOrder = nativeListsUnsupported && index < audioTracks.length;
 
         if (representedEmbeddedIndexes.has(normalizedEmbeddedIndex) || representedByNativeIndex || representedByOrder) {
           return;

@@ -106,7 +106,11 @@ import { isTizenTx3gEmbeddedSubtitleTrack } from "./playerScreenHelpers-04-forma
 
 import { isTizenSubRipEmbeddedSubtitleTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
+import { isTizenAssEmbeddedSubtitleTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
+
 import { isTizenEmbeddedTextSubtitleFallbackTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
+
+import { isTizenEmbeddedTextExtractorTrack } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
 import { isAssSubtitleCodec } from "./playerScreenHelpers-04-format-subtitle-codec-label.js";
 
@@ -252,6 +256,7 @@ import { styleChipLabel } from "./playerScreenHelpers-10-format-subtitle-track-d
 
 import { createTrackDialogCache } from "./playerScreenHelpers-10-format-subtitle-track-display.js";
 
+import { PlayerPanelRows } from "./playerPanelRows.js";
 import { createSubtitleOptionVirtualState } from "./playerScreenHelpers-10-format-subtitle-track-display.js";
 
 import { dbToGain } from "./playerScreenHelpers-10-format-subtitle-track-display.js";
@@ -353,7 +358,9 @@ export {
   isBitmapSubtitleSupportError,
   isTizenTx3gEmbeddedSubtitleTrack,
   isTizenSubRipEmbeddedSubtitleTrack,
+  isTizenAssEmbeddedSubtitleTrack,
   isTizenEmbeddedTextSubtitleFallbackTrack,
+  isTizenEmbeddedTextExtractorTrack,
   isAssSubtitleCodec,
   isEmbeddedTextSubtitleSourceTrack,
   isUnsupportedEmbeddedSubtitleTrack,
@@ -427,6 +434,7 @@ export {
   styleChipLabel,
   createTrackDialogCache,
   createSubtitleOptionVirtualState,
+  PlayerPanelRows,
   dbToGain,
   supportsTvWebAudioAmplification,
   isMagnetUrl,

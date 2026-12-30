@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./discoverScreen.js";
 import { getTvRuntimePerformanceProfile } from "../../../platform/tvRuntimePerformance.js";
 
@@ -66,7 +65,7 @@ export function createDiscoverScreenMethods04() {
       const menu = this.container?.querySelector(".library-picker.open .library-picker-menu");
       const option = menu?.querySelector(".library-picker-option.focused");
       if (menu && option) {
-        option.scrollIntoView({ block: "nearest" });
+        scrollNodeIntoContainerView(option, menu, { padding: 0, behavior: "auto" });
       }
     },
     buildNavigationModel() {
@@ -135,7 +134,7 @@ export function createDiscoverScreenMethods04() {
       if (shouldLoadMore) {
         this.loadNextPage({ preserveViewport: true });
       }
-      if (this.maybeExpandRenderedItems(target.dataset.itemIndex)) {
+      if (this.maybeExpandRenderedItems(target.dataset.itemIndex) && !this.appendRenderedDiscoverCards()) {
         this.updateRenderedDiscoverResults();
       }
       if (!this.layoutPrefs?.modernSidebar) {

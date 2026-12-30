@@ -2,6 +2,7 @@ import { handleListedStreamRedirect } from "./streamRedirectMetadata.js";
 import { syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
 import * as internals from "./playerScreenContext.js";
 import { createPlayerVideoLifecycleHandlers } from "./playerVideoLifecycleHandlers.js";
+import { watchVidaaFrozenPlayback } from "../../../platform/vidaa/vidaaPlaybackWatchdog.js";
 import { createPlayerVideoEventHandlers } from "./playerVideoEventHandlers.js";
 
 export function createPlayerScreenMethods27() {
@@ -20,6 +21,9 @@ export function createPlayerScreenMethods27() {
           this.unbindVideoEvents();
         }
       } catch (_) {}
+      if (Environment.isVidaa?.()) {
+        this.stopVidaaPlaybackWatchdog = watchVidaaFrozenPlayback(this, PlayerController);
+      }
       const isTizenAvPlayPlayback = () =>
         Boolean(Environment.isTizen() && typeof PlayerController.isUsingAvPlay === "function" && PlayerController.isUsingAvPlay());
       const lifecycleHandlers = createPlayerVideoLifecycleHandlers.call(this, video, isTizenAvPlayPlayback);
@@ -27,6 +31,15 @@ export function createPlayerScreenMethods27() {
       const { onWaiting, onPlaying, onPause, onProgress, onTimeUpdate, onLoadedMetadata, onPlayable, onSeeked, onTrackListChanged } =
         lifecycleHandlers;
       const { onWebOsAudioTrackSelectionChanged, onAvPlaySubtitleChange, onError } = eventHandlers;
+      const clearHdrAwaitingStreamStartIfReady = () => {
+        if (
+          this.hdrAwaitingStreamStart &&
+          this.hdrAwaitingStreamStart !== "pending-bootstrap" &&
+          !PlayerController.playbackTeardownPendingToken
+        ) {
+          this.hdrAwaitingStreamStart = false;
+        }
+      };
       const bindings = [
         [
           "webosexactseekvisual",
@@ -47,11 +60,44 @@ export function createPlayerScreenMethods27() {
         ["loadeddata", onPlayable],
         ["canplay", onPlayable],
         ["seeked", onSeeked],
+        ["avplayseekrejected", (event) => this.reopenAfterRejectedSeek(event.detail)],
+        [
+          "avplaybufferingstart",
+          () => {
+            if (this.isStartupErrorVisible?.()) return;
+            clearHdrAwaitingStreamStartIfReady();
+            this.syncHdrPresentation?.({ recheck: false, deferSubtitleRefresh: true });
+          }
+        ],
+        [
+          "avplayprepared",
+          () => {
+            if (this.isStartupErrorVisible?.()) return;
+            clearHdrAwaitingStreamStartIfReady();
+            this.syncHdrPresentation?.({ recheck: true });
+          }
+        ],
+        [
+          "avplaybeforeplay",
+          () => {
+            if (this.isStartupErrorVisible?.()) return;
+            clearHdrAwaitingStreamStartIfReady();
+            this.syncHdrPresentation?.({ recheck: true, beforeAvPlayStart: true });
+          }
+        ],
         ["avplaytrackschanged", onTrackListChanged],
         ["avplaysubtitlechange", onAvPlaySubtitleChange],
         ["webosaudiotrackselectionchanged", onWebOsAudioTrackSelectionChanged],
         [
           "webosaudioconversionchanged",
+          () => {
+            this.invalidateTrackDialogCaches();
+            this.renderAudioDialog();
+            this.updateLoadingVisibility();
+          }
+        ],
+        [
+          "tizenaudioconversionchanged",
           () => {
             this.invalidateTrackDialogCaches();
             this.renderAudioDialog();

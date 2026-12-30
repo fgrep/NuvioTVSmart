@@ -135,7 +135,7 @@ test("only the object-fit values the home cards use are rescalable", () => {
 
 test("only JPEG bytes are accepted for re-encoding", () => {
   assert.equal(isJpegHeader(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), true);
-  // PNG can carry transparency a JPEG would paint black.
+  // PNG has its own header check.
   assert.equal(isJpegHeader(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), false);
   // GIF and animated WebP would lose every frame but the first.
   assert.equal(isJpegHeader(new Uint8Array([0x47, 0x49, 0x46, 0x38])), false);
@@ -254,6 +254,16 @@ test("a 1 GB TV keeps one artwork worker", () => {
   assert.equal(artworkWorkerCount(1, undefined), 1);
 });
 
+test("a constrained or measured-slow TV keeps one artwork worker", () => {
+  assert.equal(artworkWorkerCount(4, 2, { isPerformanceConstrained: true }), 1);
+  assert.equal(
+    artworkWorkerCount(8, 4, { isPerformanceConstrained: true, isMeasuredSlow: true }),
+    1
+  );
+  assert.equal(artworkWorkerCount(4, 2, { isPerformanceConstrained: false }), 3);
+  assert.equal(artworkWorkerCount(4, 1, { isPerformanceConstrained: false }), 1);
+});
+
 function jpegWithDimensions(width, height) {
   const app0 = [0xff, 0xe0, 0x00, 0x10, ...new Array(14).fill(0)];
   const sof = [
@@ -294,7 +304,7 @@ test("a bounded source size is read from the JPEG header", () => {
   assert.equal(jpegDimensions(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), null);
 });
 
-function pngWithDimensions(width, height, { apng = false } = {}) {
+function pngWithDimensions(width, height, { apng = false, colorType = 2, trns = false } = {}) {
   const chunk = (type, data) => {
     const head = new Uint8Array(8);
     new DataView(head.buffer).setUint32(0, data.length);
@@ -305,6 +315,8 @@ function pngWithDimensions(width, height, { apng = false } = {}) {
   const view = new DataView(ihdr.buffer);
   view.setUint32(0, width);
   view.setUint32(4, height);
+  ihdr[8] = 8;
+  ihdr[9] = colorType;
   return new Uint8Array([
     0x89,
     0x50,
@@ -316,13 +328,25 @@ function pngWithDimensions(width, height, { apng = false } = {}) {
     0x0a,
     ...chunk("IHDR", ihdr),
     ...(apng ? chunk("acTL", new Uint8Array(8)) : []),
+    ...(trns ? chunk("tRNS", new Uint8Array(1)) : []),
     ...chunk("IDAT", new Uint8Array(4)),
     ...chunk("IEND", [])
   ]);
 }
 
 test("a bounded source size is read from the PNG header, animation refused", () => {
-  assert.deepEqual(pngStillDimensions(pngWithDimensions(1664, 437)), { width: 1664, height: 437 });
+  assert.deepEqual(pngStillDimensions(pngWithDimensions(1664, 437)), {
+    width: 1664,
+    height: 437,
+    alpha: false
+  });
+  assert.equal(pngStillDimensions(pngWithDimensions(10, 10, { colorType: 4 })).alpha, true);
+  assert.equal(pngStillDimensions(pngWithDimensions(10, 10, { colorType: 6 })).alpha, true);
+  assert.equal(pngStillDimensions(pngWithDimensions(10, 10, { colorType: 3 })).alpha, false);
+  assert.equal(
+    pngStillDimensions(pngWithDimensions(10, 10, { colorType: 3, trns: true })).alpha,
+    true
+  );
   assert.equal(pngStillDimensions(pngWithDimensions(1664, 437, { apng: true })), null);
   assert.equal(pngStillDimensions(null), null);
   assert.equal(pngStillDimensions(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), null);
@@ -343,7 +367,6 @@ test("shouldQueueRescale fast-skips obvious non-rescalable URLs and non-JPEG dat
   for (const url of [
     "https://cdn.example.com/posters/collection.gif",
     "https://cdn.example.com/posters/collection.gifv?autoplay=1",
-    "https://cdn.example.com/posters/logo.png?size=large",
     "https://cdn.example.com/posters/mark.svg#icon",
     "https://cdn.example.com/posters/hero.avif?q=85",
     "assets/images/local.png",
@@ -362,6 +385,7 @@ test("shouldQueueRescale fast-skips obvious non-rescalable URLs and non-JPEG dat
     "https://cdn.example.com/poster.jpg?fallback=placeholder.png",
     "https://cdn.example.com/posters/collection.webp?w=600#card",
     "https://cdn.example.com/posters/collection.WEBP",
+    "https://cdn.example.com/posters/collection.png?size=large",
     "https://images.metahub.space/poster/medium/tt1234567/img",
     "https://cdn.example.com/artwork?id=42",
     "data:image/jpeg;base64,/9j/4AAQ",
@@ -387,7 +411,7 @@ test("rescaleHomeArtwork and rescaleArtwork resolve null without starting worker
   try {
     for (const url of [
       "https://cdn.example.com/focused/action.gif#loop",
-      "https://cdn.example.com/focused/action.png",
+      "assets/images/local.png",
       "data:image/webp;base64,UklGRh4AAABXRUJQ"
     ]) {
       assert.equal(await rescaleHomeArtwork(url, box), null);
@@ -532,4 +556,259 @@ test("the worker keeps the arrayBuffer path when the body has no reader", async 
 
   assert.equal(message.reason, "already small");
   assert.equal(buffered, true);
+});
+
+// Records the OffscreenCanvas options and how many image decodes overlap, so
+// the software-rasterization and per-worker serialization contracts stay put.
+function createInstrumentedWorker({
+  responseFor,
+  decodeSize = () => ({ width: 800, height: 1200 }),
+  encode = async () => ({ type: "image/jpeg" }),
+  fetchDelay = 0,
+  decodeDelay = 15
+}) {
+  const messages = [];
+  const contextCalls = [];
+  let activeDecodes = 0;
+  let maxActiveDecodes = 0;
+  let activeFetches = 0;
+  let maxActiveFetches = 0;
+  let closedBitmaps = 0;
+
+  const context = vm.createContext({
+    Blob,
+    setTimeout,
+    clearTimeout,
+    self: { postMessage: (message) => messages.push(message) },
+    fetch: async (url) => {
+      activeFetches += 1;
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+      try {
+        if (fetchDelay) {
+          await new Promise((resolve) => setTimeout(resolve, fetchDelay));
+        }
+        return responseFor(url);
+      } finally {
+        activeFetches -= 1;
+      }
+    },
+    createImageBitmap: async (_blob, options) => {
+      activeDecodes += 1;
+      maxActiveDecodes = Math.max(maxActiveDecodes, activeDecodes);
+      try {
+        if (decodeDelay) {
+          await new Promise((resolve) => setTimeout(resolve, decodeDelay));
+        }
+        const size = decodeSize(options);
+        return {
+          width: size.width,
+          height: size.height,
+          close() {
+            closedBitmaps += 1;
+          }
+        };
+      } finally {
+        activeDecodes -= 1;
+      }
+    },
+    OffscreenCanvas: class OffscreenCanvas {
+      constructor(width, height) {
+        this.width = width;
+        this.height = height;
+      }
+      getContext(type, options) {
+        contextCalls.push({ type, options: { ...options } });
+        return { drawImage() {} };
+      }
+      convertToBlob(options) {
+        return encode(options);
+      }
+    }
+  });
+  vm.runInContext(WORKER_SOURCE, context);
+
+  return {
+    send: (data) => context.self.onmessage({ data }),
+    messages,
+    contextCalls,
+    maxActiveDecodes: () => maxActiveDecodes,
+    maxActiveFetches: () => maxActiveFetches,
+    closedBitmaps: () => closedBitmaps
+  };
+}
+
+function bytesResponse(bytes) {
+  return {
+    ok: true,
+    headers: { get: () => String(bytes.byteLength) },
+    body: null,
+    async arrayBuffer() {
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    }
+  };
+}
+
+test("a still PNG poster keeps its transparency and an opaque one becomes JPEG", async () => {
+  const encoded = [];
+  const files = [
+    pngWithDimensions(2560, 1440),
+    pngWithDimensions(2560, 1440, { colorType: 6 }),
+    pngWithDimensions(2560, 1440, { colorType: 3, trns: true })
+  ];
+  const worker = createInstrumentedWorker({
+    responseFor: (url) => bytesResponse(files[Number(url)]),
+    encode: async (options) => {
+      encoded.push(options.type);
+      return options;
+    }
+  });
+  for (const index of files.keys()) {
+    await worker.send({ id: index, url: String(index), width: 391, height: 221, fit: "fill" });
+  }
+  assert.ok(worker.messages.every((message) => message.ok === true));
+  assert.deepEqual(encoded, ["image/jpeg", "image/webp", "image/webp"]);
+  assert.deepEqual(
+    worker.contextCalls.map((call) => call.options.alpha),
+    [false, true, true]
+  );
+});
+
+test("the worker cancels an animated PNG once its header arrives", async () => {
+  const tracker = { reads: 0, cancelled: false };
+  const message = await runPosterJob(
+    streamResponse(
+      [pngWithDimensions(1536, 864, { apng: true }), new Uint8Array(4 * 1024 * 1024)],
+      tracker
+    )
+  );
+
+  assert.equal(message.reason, "not jpeg");
+  assert.equal(tracker.reads, 1);
+  assert.equal(tracker.cancelled, true);
+});
+
+test("poster and logo canvases request software rasterization", async () => {
+  const files = new Map([
+    ["https://cdn.example.com/poster.jpg", jpegWithDimensions(800, 1200)],
+    ["https://cdn.example.com/poster-alpha.webp", webpFile("VP8L", vp8lPayload(600, 900, true))],
+    ["https://cdn.example.com/logo.png", pngWithDimensions(1200, 400)]
+  ]);
+  const worker = createInstrumentedWorker({
+    responseFor: (url) => bytesResponse(files.get(url)),
+    decodeSize: (options) => ({ width: options?.resizeWidth || 800, height: 400 })
+  });
+
+  await worker.send({
+    id: 1,
+    url: "https://cdn.example.com/poster.jpg",
+    width: 220,
+    height: 338,
+    fit: "cover"
+  });
+  await worker.send({
+    id: 2,
+    url: "https://cdn.example.com/poster-alpha.webp",
+    width: 220,
+    height: 338,
+    fit: "cover"
+  });
+  await worker.send({
+    id: 3,
+    url: "https://cdn.example.com/logo.png",
+    width: 440,
+    height: 200,
+    fit: "contain",
+    kind: "logo"
+  });
+
+  assert.deepEqual(
+    worker.contextCalls.map((call) => call.options),
+    [
+      { alpha: false, willReadFrequently: true },
+      { alpha: true, willReadFrequently: true },
+      { alpha: true, willReadFrequently: true }
+    ]
+  );
+});
+
+test("the worker overlaps fetches but serializes decodes and closes every bitmap", async () => {
+  const worker = createInstrumentedWorker({
+    responseFor: () => bytesResponse(jpegWithDimensions(800, 1200)),
+    fetchDelay: 10
+  });
+
+  await Promise.all(
+    [11, 12, 13].map((id) =>
+      worker.send({
+        id,
+        url: `https://cdn.example.com/${id}.jpg`,
+        width: 220,
+        height: 338,
+        fit: "cover"
+      })
+    )
+  );
+
+  assert.equal(worker.maxActiveFetches(), 3, "fetches stay concurrent");
+  assert.equal(worker.maxActiveDecodes(), 1, "decodes run one at a time per worker");
+  assert.equal(worker.closedBitmaps(), 3, "every decoded bitmap is released");
+  assert.ok(worker.messages.every((message) => message.ok === true));
+});
+
+test("a failed encode still closes the decoded bitmap", async () => {
+  const worker = createInstrumentedWorker({
+    responseFor: () => bytesResponse(jpegWithDimensions(800, 1200)),
+    encode: async () => {
+      throw new Error("encode failed");
+    }
+  });
+
+  await worker.send({
+    id: 21,
+    url: "https://cdn.example.com/poster.jpg",
+    width: 220,
+    height: 338,
+    fit: "cover"
+  });
+
+  const [message] = worker.messages;
+  assert.equal(message.ok, false);
+  assert.equal(message.reason, "encode failed");
+  assert.equal(worker.closedBitmaps(), 1);
+});
+
+test("home artwork object-fit resolves card classes without getComputedStyle and caches fallbacks", async () => {
+  const { getHomeArtworkObjectFit } = await import("./tvPosterRescaler.js");
+  const classes = (...names) => ({ contains: (name) => names.includes(name) });
+  const card = { classList: classes("home-content-card", "home-poster-card") };
+  const collectionCard = {
+    classList: classes("home-content-card", "home-poster-card", "home-collection-card")
+  };
+  const poster = { classList: classes("content-poster"), closest: () => card };
+  const collectionPoster = { classList: classes("content-poster"), closest: () => collectionCard };
+  const continueBackdrop = { classList: classes("home-continue-bg"), closest: () => null };
+  const unknown = { classList: classes("content-poster"), closest: () => null };
+
+  let computedStyleCalls = 0;
+  const previousGetComputedStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => {
+    computedStyleCalls += 1;
+    return { objectFit: "contain" };
+  };
+  try {
+    assert.equal(getHomeArtworkObjectFit(poster), "cover");
+    assert.equal(getHomeArtworkObjectFit(collectionPoster), "fill");
+    assert.equal(getHomeArtworkObjectFit(continueBackdrop), "cover");
+    assert.equal(computedStyleCalls, 0, "known Home card rules must not force getComputedStyle");
+
+    assert.equal(getHomeArtworkObjectFit(unknown), "contain");
+    assert.equal(getHomeArtworkObjectFit(unknown), "contain");
+    assert.equal(computedStyleCalls, 1, "unknown elements fall back once per mounted node");
+  } finally {
+    if (previousGetComputedStyle === undefined) {
+      delete globalThis.getComputedStyle;
+    } else {
+      globalThis.getComputedStyle = previousGetComputedStyle;
+    }
+  }
 });

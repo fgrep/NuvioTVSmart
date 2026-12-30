@@ -1,10 +1,10 @@
 import { LivePlaybackWatchClock } from "./livePlaybackUi.js";
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function initializePlayerMountState(params, initialStreamUrl) {
   const {
     aspectModeIndex,
+    ASPECT_MODE_DEFINITIONS,
     DeviceLocalPlayerPreferences,
     PostPlayRecommendationController,
     normalizePlayerEpisodeMetadata,
@@ -16,14 +16,19 @@ export function initializePlayerMountState(params, initialStreamUrl) {
     isSeriesItemType,
     createTrackDialogCache,
     createSubtitleOptionVirtualState,
-    normalizeParentalWarnings
+    PlayerPanelRows
   } = internals;
   this.livePlaybackLatched = false;
+  this.livePlaybackAvPlayProbeKey = null;
+  this.livePlaybackAvPlayProbeRetryAt = 0;
   this.liveDurationGrowth = null;
   this.liveWatchClock = new LivePlaybackWatchClock();
   this.subtitles = [];
   this.embeddedSubtitleTracks = [];
   this.nextEpisodeTransitionMeta = null;
+  this.sourceRows = new PlayerPanelRows();
+  this.episodeRows = new PlayerPanelRows();
+  this.episodeStreamRows = new PlayerPanelRows();
   this.subtitleDialogVisible = false;
   this.subtitleDelayOverlayVisible = false;
   this.subtitleDelayFocusTarget = "slider";
@@ -43,6 +48,21 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.automaticSubtitleSyncTimer = null;
   this.automaticSubtitleSyncStartupKey = "";
   this.autoSyncStatus = null;
+  this.autoSyncDetails = null;
+  this.autoSyncOverrides = new Map();
+  this.autoSyncEmbeddedSyncedUrls = new Set();
+  this.autoSyncProgressiveSession = null;
+  this.autoSyncPanelSubtitleUrl = "";
+  this.subtitleSyncPanelVisible = false;
+  this.subtitleSyncPanelFocusIndex = 0;
+  this.renderedSubtitleSyncPanelMarkup = "";
+  this.subtitleBeforeToggleOff = null;
+  this.subtitleOptionHoldPending = null;
+  this.subtitleControlHoldPending = null;
+  this.subtitleSyncPanelIgnoreSelect = false;
+  this.audioSyncSpeechSampler = null;
+  this.audioSyncAudioSamplerStarted = false;
+  this.audioSyncFallbackPending = null;
   this.currentAddonSubtitleSource = null;
   this.subtitleDialogTab = "builtIn";
   this.subtitleDialogIndex = 0;
@@ -66,14 +86,17 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.pendingWebOsAddonSubtitleRestore = null;
   this.startupSubtitlePreferenceApplied = false;
   this.startupSubtitlePreferenceApplying = false;
+  this.userSubtitleTrackSelected = false;
   this.startupAudioPreferenceApplied = false;
   this.startupAudioPreferenceApplying = false;
   this.startupAudioFallbackApplied = false;
   this.userAudioTrackSelected = false;
   this.tizenLateAudioPreferenceAttempted = false;
+  this.webOsLateAudioPreferenceAttempted = false;
   this.startupAudioTrackSetSignature = "";
   this.startupAudioPreferenceRetryTimer = null;
   this.startupAudioPreferenceRetryDeadline = 0;
+  this.startupAudioPreferenceRetryExhausted = false;
   this.startupTrackPreferenceReady = false;
   this.trackDialogCache = createTrackDialogCache();
   this.builtInSubtitleCount = 0;
@@ -91,6 +114,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.webOsEmbeddedHtmlSubtitleCueCount = 0;
   this.webOsEmbeddedHtmlSubtitleActivationKey = "";
   this.assSubtitleRenderer = null;
+  this.assJsSelectionToken = null;
   this.bitmapSubtitleDecoder = null;
   this.bitmapSubtitleTrack = null;
   this.bitmapSubtitleLoadToken = 0;
@@ -133,7 +157,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.sourcesError = "";
   this.sourceFilter = "all";
   this.sourcesFocus = { zone: "filter", index: 0 };
-  this.sourceLoadToken = 0;
+  // Never restart request numbers: a late response from the previous playback would match again.
+  this.sourceLoadToken = Number(this.sourceLoadToken || 0) + 1;
   this.sourceLoadAbortController = null;
   this.completedSourceRequestKey = "";
   this.sourcePanelRenderFrame = null;
@@ -143,7 +168,12 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.streamCandidatesByVideoId = new Map();
   this.streamCandidatesLoadPromises = new Map();
 
-  this.aspectModeIndex = aspectModeIndex(DeviceLocalPlayerPreferences.getAspectMode());
+  const savedAspectMode = ASPECT_MODE_DEFINITIONS[aspectModeIndex(DeviceLocalPlayerPreferences.getAspectMode())].id;
+  // A mode this platform does not offer falls back to fit.
+  this.aspectModeIndex = Math.max(
+    0,
+    this.aspectModes.findIndex((mode) => mode.id === savedAspectMode)
+  );
   this.aspectToastTimer = null;
   this.speedDialogVisible = false;
   this.speedDialogIndex = Math.max(0, PLAYER_SPEEDS.indexOf(1));
@@ -177,7 +207,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.episodePanelStreamFilter = "all";
   this.episodePanelStreamFocus = { zone: "actions", index: 0 };
   this.episodePanelStreamVideoId = "";
-  this.episodePanelStreamLoadToken = 0;
+  this.episodePanelStreamLoadToken = Number(this.episodePanelStreamLoadToken || 0) + 1;
   this.episodePanelExitTimer = null;
   this.switchingEpisode = false;
 
@@ -209,6 +239,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.stillWatchingPromptFocusArmed = false;
   this.stillWatchingPromptFocus = "continue";
   this.playerBackNavigationInProgress = false;
+  this.playerFallbackNavigationInFlight = false;
+  this.playerHiddenExitPending = false;
   this.nextEpisodeCardDismissed = false;
   this.nextEpisodeBackExitArmed = false;
   this.postPlayPlaybackEnded = false;
@@ -233,6 +265,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.postPlaySubtitleOutputHidden = false;
   this.postPlayHiddenTextTrackIndexes = [];
   this.postPlayTrailerMedia = null;
+  this.postPlayTrailerPendingNode = null;
   this.postPlayTrailerMessageHandler = null;
   this.postPlayTrailerGeneration = 0;
   this.postPlayTrailerExitTimer = null;
@@ -266,7 +299,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.skipIntervals = [];
   this.chapterSkipIntervalsLoaded = false;
   this.chapterSkipIntervalsRetryAt = 0;
-  this.chaptersRequestToken = 0;
+  this.chapterProbeTimeouts = 0;
+  this.chaptersRequestToken = Number(this.chaptersRequestToken || 0) + 1;
   this.chaptersFetchInFlight = false;
   this.skipIntroApiIntervals = [];
   this.skipIntroChapterIntervals = [];
@@ -283,10 +317,10 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.skipIntroSuppressedUntil = 0;
   this.lastActionOverlayBottomPx = null;
   this.subtitleSelectionTimer = null;
-  this.subtitleSelectionToken = 0;
-  this.subtitleLoadToken = 0;
+  this.subtitleSelectionToken = Number(this.subtitleSelectionToken || 0) + 1;
+  this.subtitleLoadToken = Number(this.subtitleLoadToken || 0) + 1;
   this.subtitleLoading = false;
-  this.embeddedSubtitleLoadToken = 0;
+  this.embeddedSubtitleLoadToken = Number(this.embeddedSubtitleLoadToken || 0) + 1;
   this.embeddedSubtitleLoading = false;
   this.embeddedAudioLoading = false;
   this.initialEmbeddedTrackBootstrapPromise = null;
@@ -294,7 +328,7 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.embeddedTrackRequestUrl = "";
   this.lastEmbeddedTrackProbeUrl = "";
   this.lastEmbeddedTrackRetryAt = 0;
-  this.manifestLoadToken = 0;
+  this.manifestLoadToken = Number(this.manifestLoadToken || 0) + 1;
   this.manifestLoadAbortController = null;
   this.manifestLoading = false;
   this.manifestAudioTracks = [];
@@ -336,6 +370,8 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.playbackRecoveryActive = false;
   this.playbackRecoveryAttempts = 0;
   this.tizenAvPlayConnectionRetryAttempts = 0;
+  this.tizenAvPlayRebufferLoopUrl = "";
+  this.tizenAvPlayRebufferLoopAt = [];
   this.tizenAvPlayConnectionRetryTimer = null;
   this.tizenAvPlayConnectionRetryBudgetResetTimer = null;
   this.lastEngineFsStallStats = null;
@@ -350,12 +386,15 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.startupErrorMessage = "";
   this.startupErrorMediaCode = 0;
   this.startupErrorDetails = [];
+  this.startupErrorFocusIndex = 0;
   this.startupPlaybackBaselineSeconds = null;
   this.startupPlaybackHasAdvanced = false;
   this.paused = false;
   this.controlsVisible = true;
   this.loadingVisible = true;
   this.bufferingActive = false;
+  this.fullBufferRebuild = null;
+  this.rejectedResumeRetryMs = 0;
   this.loadingProgress = null;
   this.loadingLogoFillActive = false;
   this.loadingLogoFillProgress = 0;
@@ -383,9 +422,28 @@ export function initializePlayerMountState(params, initialStreamUrl) {
   this.tickTimer = null;
   this.uiTickPendingTimer = null;
   this.lastUiTickAt = 0;
+  this.lastSlowUiTickAt = 0;
+  this.lastSlowUiTickStateKey = "";
   this.skipIntervalCheckTimer = null;
   this.skipIntervalsRequestToken = Number(this.skipIntervalsRequestToken || 0);
   this.videoListeners = [];
   this.mediaSessionHandlersBound = false;
   this.mediaSessionActions = [];
+  this.hdrPlaybackSourceKey = "";
+  this.hdrPlaybackSourceUrl = "";
+  this.hdrPlaybackKey = "";
+  this.hdrPlaybackSourceSnapshot = null;
+  this.hdrPlaybackSnapshot = null;
+  this.hdrManifestVariantCache = null;
+  this.hdrPlaybackFirstCheckedAt = 0;
+  this.hdrPlaybackCheckedAt = 0;
+  this.currentPlaybackIsHdr = undefined;
+  this.hdrDimApplied = false;
+  this.hdrAwaitingStreamStart = false;
+  this.hdrAwaitingStreamStartToken = 0;
+  this.hdrPresentationSignature = "";
+  this.hdrTransitionBlackoutActive = false;
+  this.hdrTransitionBlackoutTimer = null;
+  this.hdrTransitionBlackoutPendingConfirmation = false;
+  this.hdrTransitionBlackoutUsedForSourceKey = "";
 }

@@ -99,7 +99,8 @@ function setup(results) {
     prepareHeroImageEnter: (node, enterClass) => {
       node.classList.remove("is-visible");
       node.classList.add(enterClass);
-    }
+    },
+    restoreHeroImageTransition: () => {}
   });
   vm.runInContext(source, context);
   const wrap = new FakeElement("div");
@@ -110,7 +111,9 @@ function setup(results) {
   return { swap: context.animateHeroBackdropSwap, wrap, image };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+// The rAF steps are setTimeout callbacks in this harness, so give the queued
+// frames and the crossfade timer room to run under a loaded test runner.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 test("bitmap backdrops crossfade over the previous artwork and keep the <img> as anchor", async () => {
   const bitmapB = { width: 1920, height: 1080 };
@@ -149,10 +152,24 @@ test("a failed bitmap decode falls back to the visible <img> layer", async () =>
   });
   swap(image, "https://img/b.webp");
   await settle();
-  swap(image, "https://img/d.webp", "", 0, { transitionMode: "single-layer" });
+  swap(image, "https://img/d.webp", "", 0);
   await settle();
   assert.deepEqual(wrap.children, [image]);
   assert.equal(image.getAttribute("src"), "https://img/d.webp");
   assert.equal(image.style.props.visibility, undefined);
   assert.ok(!image.classList.has("home-hero-backdrop-transition-enter"));
+});
+
+// Tizen 4 and other TVs without the bitmap path (#2631).
+test("<img> backdrops keep the previous artwork visible under the new one", async () => {
+  const { swap, wrap, image } = setup({ "https://img/b.webp": { loaded: true, bitmap: null } });
+  swap(image, "https://img/b.webp");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const [ghost, next] = wrap.children;
+  assert.ok(ghost.classList.has(GHOST));
+  assert.equal(ghost.getAttribute("src"), "https://img/a.webp");
+  assert.equal(next, image);
+  assert.equal(image.getAttribute("src"), "https://img/b.webp");
+  await settle();
+  assert.deepEqual(wrap.children, [image], "ghost removed after the crossfade");
 });

@@ -1,5 +1,4 @@
 import { syncHtmlSubtitleClearance } from "./subtitleOverlayClearance.js";
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function createPlayerScreenMethods31() {
@@ -18,6 +17,11 @@ export function createPlayerScreenMethods31() {
       }
       // Android resends the current player state to tracking add-ons after a seek.
       TrackingScrobbleService?.seeked?.(() => this.buildScrobbleContext());
+      // A seek replaces the startup position a pending audio conversion would return to.
+      this.startupPlaybackBaselineSeconds = null;
+      if (PlayerController.webOsDtsAudioState) {
+        PlayerController.webOsDtsAudioState.startPosition = null;
+      }
       // Mark user-initiated seeks so the player can stay responsive while it settles.
       this.seekLoadingBaselineSeconds = this.getPlaybackCurrentSeconds();
       this.seekLoadingTargetSeconds = Number(seconds || 0);
@@ -69,7 +73,17 @@ export function createPlayerScreenMethods31() {
     },
     attemptPendingPlaybackRestore({ force = false } = {}) {
       const restore = this.pendingPlaybackRestore;
-      if (!restore) {
+      if (!restore || this.isDirectConversionPositioning?.()) {
+        return;
+      }
+      if (PlayerController.isLivePlaybackItemType?.() === true || this.isLivePlayback?.() === true) {
+        this.finalizePendingPlaybackRestore(restore);
+        return;
+      }
+
+      // The outgoing session still reports the saved position while the
+      // replacement stream loads. Its events must not complete the restore.
+      if (this.hdrAwaitingStreamStart === "pending-bootstrap" || PlayerController.playbackTeardownPendingToken) {
         return;
       }
 
@@ -122,6 +136,13 @@ export function createPlayerScreenMethods31() {
         !PlayerController.avplaySeekInFlight &&
         Number(PlayerController.avplaySeekSettledAt || 0) >= Number(restore.lastAttemptAt || 0)
       ) {
+        if (this.paused) {
+          // The user paused while the native seek was pending: a failed seek
+          // must not drop the resume position. Keep the target and re-issue it
+          // when playback resumes.
+          restore.lastAttemptAt = Math.max(Date.now(), Number(PlayerController.avplaySeekSettledAt || 0) + 1);
+          return;
+        }
         if (PlayerController.avplayLastSeekOutcome?.success === false && !restore.seekFailureLogged) {
           restore.seekFailureLogged = true;
           console.warn("Tizen AVPlay could not apply the resume position; starting from the current position", {
@@ -149,8 +170,11 @@ export function createPlayerScreenMethods31() {
         }
       } else if (avplaySeekActive && restore.attempts >= 8 && !PlayerController.avplaySeekInFlight) {
         // Do not keep the restore queued forever when the native seek never
-        // reports back; playback must still start.
-        this.finalizePendingPlaybackRestore(restore);
+        // reports back; playback must still start. A paused user keeps the
+        // target: the resume re-issues it.
+        if (!this.paused) {
+          this.finalizePendingPlaybackRestore(restore);
+        }
       }
     },
     updateLoadingVisibility() {
@@ -175,6 +199,7 @@ export function createPlayerScreenMethods31() {
         return;
       }
       if (this.isStartupErrorVisible()) {
+        this.clearHdrTransitionBlackout?.();
         overlay.classList.add("hidden");
         bufferingSpinner?.classList.add("hidden");
         this.clearBufferingSpinnerTimer();
@@ -191,7 +216,17 @@ export function createPlayerScreenMethods31() {
         this.hasPresentedPlaybackFrame
       );
       const preserveHiddenSeekOverlay = Boolean(showStartupOverlay && !this.controlsVisible && this.isSeekOverlaySuppressingControls());
+      const clearingBlackoutOnOverlayHide = Boolean(
+        this.hasPresentedPlaybackFrame && !showStartupOverlay && this.hdrTransitionBlackoutActive
+      );
+      if (clearingBlackoutOnOverlayHide) {
+        overlay.classList.add("playback-ready");
+      }
       overlay.classList.toggle("hidden", !showStartupOverlay);
+      if (clearingBlackoutOnOverlayHide) {
+        this.clearHdrTransitionBlackout?.();
+        setTimeout(() => overlay.classList.remove("playback-ready"), 250);
+      }
       overlay.classList.remove("seek-only", "logo-only");
       bufferingSpinner?.classList.toggle("hidden", !showBufferingSpinner);
       if (!showStartupOverlay && this.loadingProgress != null) {

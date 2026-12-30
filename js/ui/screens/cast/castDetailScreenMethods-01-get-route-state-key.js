@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./castDetailScreen.js";
 import {
   buildPersonCredits,
@@ -10,10 +9,17 @@ import {
   shouldPreferCrewCredits
 } from "../../../core/tmdb/personCredits.js";
 import { customPosterForItem, posterFallbackAttributes } from "../../../core/poster/customPoster.js";
+import { cardSizedTmdbBackdropUrl } from "../../../core/tmdb/tmdbImageUrl.js";
 import { LayoutPreferences } from "../../../data/local/layoutPreferences.js";
+import { getUiLayoutScale } from "../../../platform/uiPlane.js";
 import { watchedItemsRepository } from "../../../data/repository/watchedItemsRepository.js";
 import { watchedTitleStateRepository } from "../../../data/repository/watchedTitleStateRepository.js";
-import { buildWatchedTitleIdSet, isTitleItemWatched, renderTitleWatchedBadge } from "../../components/watchedTitleBadge.js";
+import {
+  buildWatchedTitleIdSet,
+  isTitleItemWatched,
+  renderTitleStatusBadge,
+  renderTitleWatchedBadge
+} from "../../components/watchedTitleBadge.js";
 
 const CJK_LANGUAGE_PREFIXES = ["ja", "ko", "zh"];
 const FILTER_LABELS = {
@@ -256,7 +262,7 @@ export function createCastDetailScreenMethods01() {
       return filmographyView(this.movieCredits || [], this.seriesCredits || [], this.filmographyFilter);
     },
     posterRadiusPx() {
-      return Math.max(0, Number(LayoutPreferences.get()?.posterCardCornerRadiusDp ?? 12)) * 2;
+      return Math.max(0, Number(LayoutPreferences.get()?.posterCardCornerRadiusDp ?? 12)) * 2 * getUiLayoutScale();
     },
     renderLoading() {
       const name = String(this.params?.castName || "").trim();
@@ -372,8 +378,13 @@ export function createCastDetailScreenMethods01() {
     },
     renderCreditCard(rawItem, index, landscape) {
       const item = customPosterForItem(rawItem, "details", landscape ? "landscape" : "poster");
-      const image = landscape ? String(item.landscapePoster || item.background || "").trim() : String(item.poster || "").trim();
-      const watched = isTitleItemWatched(item, this.watchedTitleIds);
+      const image = landscape ? cardSizedTmdbBackdropUrl(item.landscapePoster || item.background) : String(item.poster || "").trim();
+      const statusBadge =
+        typeof renderTitleStatusBadge === "function"
+          ? renderTitleStatusBadge(item, this.watchedTitleIds)
+          : isTitleItemWatched(item, this.watchedTitleIds)
+            ? renderTitleWatchedBadge()
+            : "";
       return `
           <article class="cast-film-card focusable"
                    data-action="openDetail"
@@ -391,7 +402,7 @@ export function createCastDetailScreenMethods01() {
                   ? `<img class="cast-film-card-image" ${posterFallbackAttributes(item, landscape)} src="${escapeAttribute(image)}" alt="" loading="lazy" decoding="async" onerror="this.hidden=true" />`
                   : ""
               }
-              ${watched ? renderTitleWatchedBadge() : ""}
+              ${statusBadge}
             </div>
             <div class="cast-film-card-title" dir="auto">${escapeHtml(item.name)}</div>
           </article>

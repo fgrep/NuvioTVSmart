@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function createPlayerScreenMethods30() {
@@ -18,6 +17,16 @@ export function createPlayerScreenMethods30() {
   const SEEK_LOADING_WATCHDOG_INTERVAL_MS = 4000;
   const SEEK_LOADING_WATCHDOG_RETRY_AFTER_MS = 12000;
   const SEEK_LOADING_WATCHDOG_GIVE_UP_MS = 40000;
+  // Short-lived post-seek clock poll on Tizen AVPlay: the steady-state tick
+  // runs every 1000 ms, so polling every 150 ms for a bounded window once a
+  // seek settles lets the spinner clear as soon as playback resumes without
+  // increasing steady-state native bridge IPC.
+  const SEEK_LOADING_PROGRESS_POLL_MS = 150;
+  const SEEK_LOADING_FAST_POLL_WINDOW_MS = 3000;
+  // Preserve an unchanged baseline timestamp only across coarse 1-2 s firmware
+  // clock steps; refresh after a longer freeze so late seek jumps cannot pass
+  // the plausible-advance check.
+  const SEEK_LOADING_COARSE_CLOCK_HOLD_MS = 2500;
 
   return {
     scheduleBufferingSpinnerRefresh(delayMs = BUFFERING_SPINNER_STALL_MS) {
@@ -67,7 +76,14 @@ export function createPlayerScreenMethods30() {
       // normal playback can interrupt the native decoder on some LG TVs.
       this.startupAudioFallbackApplied = false;
       this.startupAudioTrackSetSignature = "";
-      PlayerController.setStartupAudioGate?.(false, { resume });
+      // A user pause during the loading overlay must survive the gate release;
+      // otherwise the heartbeat's release tick starts the film again.
+      PlayerController.setStartupAudioGate?.(false, { resume: resume && !this.paused });
+      if (this.loadingVisible === false && !this.isStartupErrorVisible?.() && !this.isExternalFrameMode?.()) {
+        // The loading screen was already hidden (for example by a rebuffer
+        // after the first frame), so no presentStartedPlayback tick will clear it.
+        PlayerController.setStartupPresentationAudioMuted?.(false);
+      }
     },
     syncStartupGateAndParentalGuide() {
       // Track discovery can finish after the loading overlay is gone, so the
@@ -93,11 +109,16 @@ export function createPlayerScreenMethods30() {
         this.startupPlaybackBaselineSeconds = null;
         return false;
       }
+      if (typeof PlayerController.isUsingAvPlay === "function" && PlayerController.isUsingAvPlay() && !PlayerController.isPlaying) {
+        this.startupPlaybackBaselineSeconds = null;
+        return false;
+      }
       const current = Number(currentSeconds);
       if (!Number.isFinite(current) || current < 0) {
         return false;
       }
-      const baseline = Number(this.startupPlaybackBaselineSeconds);
+      const rawBaseline = this.startupPlaybackBaselineSeconds;
+      const baseline = rawBaseline == null ? NaN : Number(rawBaseline);
       if (!Number.isFinite(baseline)) {
         this.startupPlaybackBaselineSeconds = current;
         return false;
@@ -156,6 +177,7 @@ export function createPlayerScreenMethods30() {
       overlay?.classList.add("playback-ready");
       this.loadingVisible = false;
       this.updateLoadingVisibility();
+      this.clearHdrTransitionBlackout?.();
       PlayerController.setStartupPresentationAudioMuted?.(false);
       setTimeout(() => overlay?.classList.remove("playback-ready"), 250);
       this.updateUiTick();
@@ -165,6 +187,9 @@ export function createPlayerScreenMethods30() {
       if (!this.startupAudioGateActive) {
         return false;
       }
+      // Like a pending webOS selection, a Tizen DTS/TrueHD conversion keeps the
+      // gate (and the logo) until the converted track is ready to play.
+      const pendingAudioSelection = Boolean(this.pendingWebOsAudioSelection || PlayerController.isTizenDtsAudioPreparing?.());
       const readyState =
         typeof PlayerController.getPlaybackReadyState === "function"
           ? Number(PlayerController.getPlaybackReadyState() || 0)
@@ -175,7 +200,7 @@ export function createPlayerScreenMethods30() {
         canReleasePlayingNativeStartupAudioGate({
           allowNativePlayback: this.startupAudioGateAllowsNativePlayback,
           hasPresentedPlaybackFrame: this.hasPresentedPlaybackFrame,
-          pendingAudioSelection: Boolean(this.pendingWebOsAudioSelection),
+          pendingAudioSelection,
           readyState
         })
       ) {
@@ -193,9 +218,9 @@ export function createPlayerScreenMethods30() {
           }
           this.applyStartupAudioFallback();
         }
-        return Boolean(this.startupAudioPreferenceApplied) && !this.pendingWebOsAudioSelection;
+        return Boolean(this.startupAudioPreferenceApplied) && !pendingAudioSelection;
       }
-      if (gateDeadlineExpired && !this.pendingWebOsAudioSelection) {
+      if (gateDeadlineExpired && !pendingAudioSelection) {
         if (!this.startupAudioPreferenceApplied) {
           this.applyStartupAudioFallback();
         }
@@ -212,7 +237,7 @@ export function createPlayerScreenMethods30() {
         }
       }
       const audioPreferenceSettled =
-        !this.pendingWebOsAudioSelection &&
+        !pendingAudioSelection &&
         (Boolean(this.startupAudioPreferenceApplied) ||
           (!Environment.isWebOS() && !this.startupAudioPreferenceApplying && !this.hasAudioTracksAvailable()));
       return audioPreferenceSettled && Number.isFinite(readyState) && readyState >= 3;
@@ -346,6 +371,7 @@ export function createPlayerScreenMethods30() {
     },
     clearSeekLoading({ hideBuffering = false } = {}) {
       if (!this.seekLoading && this.seekLoadingBaselineSeconds == null && this.seekLoadingTargetSeconds == null) {
+        this.clearSeekLoadingProgressPoll();
         return false;
       }
       this.seekLoading = false;
@@ -362,6 +388,34 @@ export function createPlayerScreenMethods30() {
       this.clearBufferingSpinnerTimer();
       this.updateLoadingVisibility();
       return true;
+    },
+    clearSeekLoadingProgressPoll() {
+      if (this.seekLoadingProgressPollTimer) {
+        clearTimeout(this.seekLoadingProgressPollTimer);
+        this.seekLoadingProgressPollTimer = null;
+      }
+      this.seekLoadingFastPollStartedAt = 0;
+    },
+    scheduleSeekLoadingProgressPoll(now = Date.now()) {
+      if (!this.seekLoading || !this.isTizenAvPlaySeekActive() || this.seekLoadingProgressPollTimer) {
+        return;
+      }
+      if (!this.seekLoadingFastPollStartedAt) {
+        this.seekLoadingFastPollStartedAt = now;
+      }
+      if (this.isPlaybackFrameReady() && now - Number(this.seekLoadingFastPollStartedAt || 0) >= SEEK_LOADING_FAST_POLL_WINDOW_MS) {
+        return;
+      }
+      this.seekLoadingProgressPollTimer = setTimeout(() => {
+        this.seekLoadingProgressPollTimer = null;
+        if (!this.seekLoading || !this.isTizenAvPlaySeekActive()) {
+          this.seekLoadingFastPollStartedAt = 0;
+          return;
+        }
+        if (this.completeSeekLoadingIfReady()) {
+          this.requestUiTick?.();
+        }
+      }, SEEK_LOADING_PROGRESS_POLL_MS);
     },
     isTizenAvPlaySeekActive() {
       return Boolean(Environment.isTizen() && typeof PlayerController.isUsingAvPlay === "function" && PlayerController.isUsingAvPlay());
@@ -382,27 +436,44 @@ export function createPlayerScreenMethods30() {
     },
     completeSeekLoadingIfReady() {
       if (!this.seekLoading || this.pendingPlaybackRestore || this.isStartupLoadingVisible()) {
+        this.clearSeekLoadingProgressPoll();
         return false;
       }
+      const paused = this.getPlaybackControlPaused();
+      const ended = PlayerController.isPlaybackEnded?.() || PlayerController.video?.ended;
+      const buffering = !this.isPlaybackFrameReady();
       if (
         !this.hasSeekLoadingSettled() ||
         PlayerController.avplaySeekInFlight ||
         PlayerController.video?.seeking ||
-        !this.isPlaybackFrameReady()
+        (buffering && (paused || ended || !this.isTizenAvPlaySeekActive()))
       ) {
+        this.seekLoadingProgressSeconds = null;
+        this.seekLoadingProgressAt = 0;
+        this.clearSeekLoadingProgressPoll();
         return false;
       }
       const current = Number(this.getPlaybackCurrentSeconds());
-      if (!Number.isFinite(current)) return false;
-      const paused = this.getPlaybackControlPaused();
-      const ended = PlayerController.isPlaybackEnded?.() || PlayerController.video?.ended;
+      if (!Number.isFinite(current)) {
+        this.clearSeekLoadingProgressPoll();
+        return false;
+      }
       if (!paused && !ended) {
         const now = Date.now();
+        if (buffering !== this.seekLoadingSampledBuffering) {
+          this.seekLoadingSampledBuffering = buffering;
+          this.seekLoadingProgressSeconds = null;
+        }
         const previous = this.seekLoadingProgressSeconds;
         const previousAt = Number(this.seekLoadingProgressAt || 0);
-        this.seekLoadingProgressSeconds = current;
-        this.seekLoadingProgressAt = now;
-        if (previous == null || previousAt <= 0) return false;
+        if (previous == null || previousAt <= 0) {
+          this.seekLoadingBufferingAdvances = 0;
+          this.seekLoadingProgressSeconds = current;
+          this.seekLoadingProgressAt = now;
+          this.clearSeekLoadingProgressPoll();
+          this.scheduleSeekLoadingProgressPoll(now);
+          return false;
+        }
         // The seek itself changes currentTime; only subsequent forward clock
         // movement proves that playback has resumed at the new position.
         // Compare the movement with the wall-clock time between samples rather
@@ -413,14 +484,45 @@ export function createPlayerScreenMethods30() {
         const advancedSeconds = current - previous;
         const elapsedSeconds = Math.max(0, (now - previousAt) / 1000);
         const maxPlausibleAdvanceSeconds = Math.max(1.5, elapsedSeconds * 3 + 0.5);
-        if (advancedSeconds <= 0.01 || advancedSeconds > maxPlausibleAdvanceSeconds) return false;
+        if (advancedSeconds <= 0.01) {
+          // Re-baseline on a backward keyframe snap or after an extended freeze,
+          // while preserving the baseline timestamp across short coarse ticks.
+          if (advancedSeconds < -0.01 || now - previousAt >= SEEK_LOADING_COARSE_CLOCK_HOLD_MS) {
+            this.seekLoadingBufferingAdvances = 0;
+            this.seekLoadingProgressSeconds = current;
+            this.seekLoadingProgressAt = now;
+          }
+          this.scheduleSeekLoadingProgressPoll(now);
+          return false;
+        }
+        // Tizen 4 reports the end of buffering up to seconds after the picture
+        // moves again (#2462), so the clock decides there too. A single step can
+        // be the snap to a keyframe: only a second one proves playback.
+        const needsSecondAdvance = buffering && !this.seekLoadingBufferingAdvances;
+        if (advancedSeconds > maxPlausibleAdvanceSeconds || needsSecondAdvance) {
+          this.seekLoadingBufferingAdvances = advancedSeconds > maxPlausibleAdvanceSeconds ? 0 : 1;
+          this.seekLoadingProgressSeconds = current;
+          this.seekLoadingProgressAt = now;
+          this.scheduleSeekLoadingProgressPoll(now);
+          return false;
+        }
       }
       return this.clearSeekLoading({ hideBuffering: true });
     },
     startSeekLoadingWatchdog() {
-      this.stopSeekLoadingWatchdog();
-      if (!this.isTizenAvPlaySeekActive()) {
+      if (this.seekLoadingWatchdogTimer) {
+        clearTimeout(this.seekLoadingWatchdogTimer);
+        this.seekLoadingWatchdogTimer = null;
+      }
+      if (!this.seekLoading || !this.isTizenAvPlaySeekActive()) {
+        this.clearSeekLoadingProgressPoll();
         return;
+      }
+      // Keep a fast poll that was already armed by a synchronous seek settle
+      // (e.g. jumpForward/jumpBackward fallback); clear any stale poll for a
+      // new in-flight seek.
+      if (!this.hasSeekLoadingSettled()) {
+        this.clearSeekLoadingProgressPoll();
       }
       this.seekLoadingWatchdogChecks = 0;
       this.seekLoadingWatchdogLastSeconds = null;
@@ -432,6 +534,7 @@ export function createPlayerScreenMethods30() {
         clearTimeout(this.seekLoadingWatchdogTimer);
         this.seekLoadingWatchdogTimer = null;
       }
+      this.clearSeekLoadingProgressPoll();
     },
     getSeekLoadingWatchdogSnapshot() {
       const current = Number(this.getPlaybackCurrentSeconds());
@@ -495,6 +598,9 @@ export function createPlayerScreenMethods30() {
         snapshot.settled &&
         !advanced &&
         !this.seekLoadingWatchdogRetried &&
+        // Converted audio can take longer than this to prepare and buffer; a second
+        // seek would start it over. Its own stall check covers a real failure (#2103).
+        !PlayerController.isTizenDtsAudioBuffering?.() &&
         snapshot.elapsedMs >= SEEK_LOADING_WATCHDOG_RETRY_AFTER_MS &&
         Number.isFinite(snapshot.targetSeconds) &&
         typeof PlayerController.seekToSeconds === "function"

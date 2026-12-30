@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./streamScreen.js";
 
 export function createStreamScreenMethods04() {
@@ -297,6 +296,9 @@ export function createStreamScreenMethods04() {
             const prefIdx = visibleStreams.findIndex((s) => String(s?.id || "") === preferred);
             if (prefIdx >= 0) {
               initialIndex = prefIdx;
+              // prefIdx already indexes the new list; do not remap it by the
+              // streams of the previous eager render.
+              this.renderedStreamFocusStreams = null;
             }
           }
           const rowIndex = clamp(initialIndex, 0, this.streams.length - 1);
@@ -319,7 +321,14 @@ export function createStreamScreenMethods04() {
         }
         this.streamSearchCompleted = true;
         this.loading = false;
+        this.autoResumeAttempted = true;
         this.autoResumeUiActive = false;
+        this.directAutoPlayFlowEnabled = false;
+        this.directAutoPlayOverlayActive = false;
+        this.directAutoPlayMessage = "";
+        this.autoPlayAttempted = true;
+        this.cancelAutoPlaySelectionWait();
+        this.cancelAutoPlayHardTimeout();
         this.error = error?.message || "Failed to load streams.";
         this.sourceChips = this.sourceChips.map((chip) => (chip.status === "loading" ? { ...chip, status: "error" } : chip));
         this.requestRender();

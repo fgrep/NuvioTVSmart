@@ -4,7 +4,7 @@ import test from "node:test";
 // The collection helpers build their storage-backed dependencies on import.
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 
-const { normalizeItem, buildHeroDisplay, sourceType, buildFolderSourceRows } =
+const { normalizeItem, sourceType, buildFolderSourceRows, folderPosterLoadingMode } =
   await import("../js/ui/screens/collection/folderDetailScreenHelpers-01-tmdb-api-url.js");
 const { mapTmdbListItem } =
   await import("../js/ui/screens/collection/folderDetailScreenHelpers-03-set-tmdb-discover-param.js");
@@ -41,15 +41,6 @@ test("collection source type keeps an add-on's tv catalog while TMDB/Trakt shows
   );
 });
 
-test("collection hero and row labels show TV for tv items and Series for shows", () => {
-  const tvHero = buildHeroDisplay({ id: "tv-1", type: "tv", name: "Live TV Channel" });
-  assert.ok(tvHero.meta.includes("TV"));
-  assert.ok(!tvHero.meta.includes("Series"));
-
-  assert.ok(buildHeroDisplay({ id: "s-1", type: "series", name: "Show" }).meta.includes("Series"));
-  assert.ok(buildHeroDisplay({ id: "m-1", type: "movie", name: "Movie" }).meta.includes("Movie"));
-});
-
 test("TMDB and Trakt collection mappers keep mapping their TV media to series", () => {
   assert.equal(mapTmdbListItem({ id: 42, name: "TMDB Show" }, "tv").type, "series");
   assert.equal(mapTraktEntity({ title: "Trakt Show", ids: { trakt: 99 } }, "show").type, "series");
@@ -75,4 +66,21 @@ test("a preserved tv item takes the live playback pipeline, a series item does n
     false,
     "an episodic tv item is not a live channel"
   );
+});
+
+test("folder posters stay lazy on a constrained TV", async () => {
+  const { Platform } = await import("../js/platform/index.js");
+  const { getTvRuntimePerformanceProfile, setSessionTvTier } =
+    await import("../js/platform/tvRuntimePerformance.js");
+  globalThis.__NUVIO_PLATFORM__ = "tizen";
+  Platform.current = null;
+  setSessionTvTier("constrained");
+  try {
+    assert.equal(getTvRuntimePerformanceProfile().isPerformanceConstrained, true);
+    assert.equal(folderPosterLoadingMode(), "lazy");
+  } finally {
+    setSessionTvTier(null);
+    delete globalThis.__NUVIO_PLATFORM__;
+    Platform.current = null;
+  }
 });

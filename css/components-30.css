@@ -90,12 +90,22 @@
   z-index: 34;
   pointer-events: none;
   opacity: 1;
-  transition: opacity 180ms ease;
+  /* Android shows and removes it at once. On Tizen a fade stops half way, with
+     the spinner still visible, whenever the page is blocked after a seek. */
+  transition: none;
 }
 
 .player-loading-spinner.hidden {
   opacity: 0;
   pointer-events: none;
+}
+
+/* Paused, not removed: without its animation the arc is a full ring, and that
+   ring stayed visible for the whole fade-out after every seek. */
+.player-loading-spinner.hidden .nuvio-loading-indicator-arc,
+.player-loading-overlay.hidden .nuvio-loading-indicator-arc,
+.player-loading-spinner.hidden .has-loader-sprite::before {
+  animation-play-state: paused;
 }
 
 .player-startup-error-overlay {
@@ -515,6 +525,37 @@
 .player-hdr-dim .player-post-play-synopsis-overlay,
 .player-hdr-dim .nuvio-dialog-backdrop {
   filter: brightness(var(--player-controls-brightness, 1));
+}
+
+#playerLoadingOverlay.hidden .player-loading-backdrop,
+#playerLoadingOverlay.hidden .player-loading-gradient,
+#playerLoadingOverlay.hidden .player-loading-center {
+  opacity: 0;
+  transition: none;
+}
+
+/*
+ * Pure-black HDR mode-switch curtain: hides bright loading/controls layers right
+ * before AVPlay engages HDR so OLED pixels sit at #000000 (0 nits in both SDR and
+ * HDR) across the panel transition — eliminating both pre-dim darkening and bright
+ * startup flashes.
+ */
+.player-hdr-transition-blackout #playerLoadingOverlay {
+  background: #000000 !important;
+  filter: none !important;
+  transition: none !important;
+}
+
+.player-hdr-transition-blackout #playerLoadingOverlay .player-loading-backdrop,
+.player-hdr-transition-blackout #playerLoadingOverlay .player-loading-gradient,
+.player-hdr-transition-blackout #playerLoadingOverlay .player-loading-center,
+.player-hdr-transition-blackout #playerBufferingSpinner,
+.player-hdr-transition-blackout #playerControlsOverlay,
+.player-hdr-transition-blackout #playerTorrentOverlay,
+.player-hdr-transition-blackout #playerParentalGuide {
+  opacity: 0 !important;
+  filter: none !important;
+  transition: none !important;
 }
 
 /* ATV: the loading overlay replaces the episodes panel while its source is found. */

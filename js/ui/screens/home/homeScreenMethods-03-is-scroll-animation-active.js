@@ -38,6 +38,11 @@ export function createHomeScreenMethods03() {
       if (this.layoutMode !== "modern") {
         return false;
       }
+      if (this._mainVertRaf || this._trackHorizRaf) {
+        // Focus changes before the scroll starter runs. Keep that target when
+        // another arrow arrives in the same frame, even if its row is offscreen.
+        return true;
+      }
       if (this.modernCameraFollowTimer) {
         return true;
       }
@@ -56,7 +61,8 @@ export function createHomeScreenMethods03() {
       if (this.modernVerticalFastScrollState || this._mainVertRaf) {
         return true;
       }
-      return this.isScrollAnimationActive(this.modernCameraFollowLastVerticalContainer, "y");
+      const verticalContainer = this.modernCameraFollowLastVerticalContainer || this.getHomeViewport?.();
+      return this.isScrollAnimationActive(verticalContainer, "y");
     },
     isModernHydrationScrollActive() {
       if (this.layoutMode !== "modern") {
@@ -71,7 +77,17 @@ export function createHomeScreenMethods03() {
       if (this._trackHorizRaf) {
         return true;
       }
-      return this.isScrollAnimationActive(this.modernCameraFollowLastHorizontalContainer, "x");
+      if (this.isScrollAnimationActive(this.modernCameraFollowLastHorizontalContainer, "x")) {
+        return true;
+      }
+      if (this.activeScrollAnimationContainers?.size) {
+        for (const container of this.activeScrollAnimationContainers) {
+          if (this.isScrollAnimationActive(container, "x") || this.isScrollAnimationActive(container, "y")) {
+            return true;
+          }
+        }
+      }
+      return false;
     },
     isSidebarFocusActive() {
       const container = this.container;
@@ -100,10 +116,7 @@ export function createHomeScreenMethods03() {
       if (this.layoutMode === "modern") {
         return MODERN_HOME_CONSTANTS.trackEdgePadding;
       }
-      if (this.layoutMode === "grid") {
-        return 24;
-      }
-      return 48;
+      return 96;
     },
     getCachedModernLandscapePosterMetrics(shell = null) {
       if (this.cachedModernLandscapePosterMetrics) {
@@ -184,18 +197,13 @@ export function createHomeScreenMethods03() {
     shouldSuppressAutomaticTrailerPlayback() {
       return this.isLegacyTvRuntime() && !Platform.isTizen();
     },
-    getFocusedPosterTrailerDelayMs(trailerTarget = "hero_media") {
-      const normalizedTrailerTarget = String(trailerTarget || "hero_media").toLowerCase();
-      if (Platform.isTizen() && this.isPerformanceConstrained()) {
-        // Hero-media playback is rendered outside the expanding card, so it
-        // does not need the post-expansion settle time. Keep it for the
-        // expanded-card target, where the trailer shares the card transition.
-        return normalizedTrailerTarget === "expanded_card" ? 1600 : 0;
-      }
+    getFocusedPosterTrailerDelayMs() {
       // The configured focused-poster delay already settles focus before this
-      // flow starts. Android begins resolving its preview during that dwell, so
-      // adding another delay after expansion only makes webOS visibly later.
-      if (Platform.isWebOS()) {
+      // flow starts. Android begins resolving its preview during that dwell
+      // and plays it as soon as it is ready, with no post-expansion wait.
+      // Constrained TVs expand the card without a transition (components-60),
+      // so there is nothing for the trailer to wait for either (#2082).
+      if (Platform.isTv()) {
         return 0;
       }
       if (this.isPerformanceConstrained()) {
@@ -210,9 +218,10 @@ export function createHomeScreenMethods03() {
       );
     },
     shouldUseImmediateFocusScroll() {
-      // Camera moves snap only on constrained runtimes. Every Samsung set
-      // carries legacy-tizen as a layout fallback, so that class must not
-      // decide motion: a 2022+ Tizen tweens like webOS and Android TV (#1250).
+      // Constrained runtimes use the bounded focus tween instead of the full
+      // spring on both axes (#2089, #2271). Every Samsung set carries
+      // legacy-tizen as a layout fallback, so that class must not decide
+      // motion: a 2022+ Tizen springs like webOS and Android TV (#1250).
       return this.isPerformanceConstrained();
     },
     hasCollectionHomeRows() {
@@ -258,7 +267,7 @@ export function createHomeScreenMethods03() {
       // Modern TV generations still need a bounded first batch. A large
       // account can expose many catalog rows; resolving all descriptors
       // together creates one large burst of Home DOM work.
-      if (Platform.isWebOS() || Platform.isTizen()) {
+      if (Platform.isTv()) {
         return Math.min(HOME_INITIAL_CATALOG_LOAD, 6);
       }
       return HOME_INITIAL_CATALOG_LOAD;
@@ -270,7 +279,7 @@ export function createHomeScreenMethods03() {
       if (Platform.isWebOS() && this.hasCollectionHomeRows()) {
         return 4;
       }
-      if (Platform.isWebOS() || Platform.isTizen()) {
+      if (Platform.isTv()) {
         return 8;
       }
       return 0;
@@ -285,12 +294,12 @@ export function createHomeScreenMethods03() {
       }
       return baseline + 40;
     },
-    shouldUseImmediateHorizontalScrollForNode(node) {
+    isConstrainedContinueWatchingCard(node) {
       return Boolean(node?.matches?.(".home-continue-card.focusable") && this.isPerformanceConstrained());
     },
     shouldDeferContinueWatchingFocusEffects(node, direction = null, inputMeta = null) {
       void inputMeta;
-      return Boolean((direction === "left" || direction === "right") && this.shouldUseImmediateHorizontalScrollForNode(node));
+      return Boolean((direction === "left" || direction === "right") && this.isConstrainedContinueWatchingCard(node));
     },
     scheduleDeferredContinueWatchingFocusEffects(node) {
       if (this.deferredContinueWatchingFocusTimer) {
@@ -331,10 +340,11 @@ export function createHomeScreenMethods03() {
         globalThis?.document?.documentElement?.classList?.contains("legacy-tizen");
       if (
         (direction === "left" || direction === "right") &&
-        isFastHorizontalNavigationEnabled() &&
+        !legacyTizenTv &&
         !this.isPerformanceConstrained() &&
         !this.isLegacyTvRuntime() &&
-        !legacyTizenTv
+        // Last: it rebuilds every layout preference, on each key repeat.
+        isFastHorizontalNavigationEnabled()
       ) {
         // Match Android TV's fast-horizontal D-pad gate while preserving
         // the existing vertical and constrained-runtime throttles.

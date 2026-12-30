@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./libraryScreen.js";
 
 export function createLibraryScreenMethods01() {
@@ -19,6 +18,7 @@ export function createLibraryScreenMethods01() {
     escapeHtml,
     t,
     scrollIntoNearestView,
+    scrollFocusedIntoContainer,
     filterStructureSignature
   } = internals;
 
@@ -106,6 +106,11 @@ export function createLibraryScreenMethods01() {
         }
         this.pendingHydrationState = null;
         this.updateRenderedLibraryContent(nextState, { preservePickerRow: false });
+        return;
+      }
+
+      // An open options menu draws the page again when it closes.
+      if (change?.reason === "watchedTitleProjection" && this.posterOptionsController?.dialog) {
         return;
       }
 
@@ -234,7 +239,14 @@ export function createLibraryScreenMethods01() {
       }
       if (!sidebarFocused) {
         this.lastMainFocus = target;
-        scrollIntoNearestView(target);
+        const main = this.container?.querySelector(".library-main");
+        if (main && main.contains(target) && !target.closest?.(".library-picker-menu")) {
+          const topRow = main.querySelector(".library-view-mode-row");
+          const isTopRow = topRow ? topRow.contains(target) : target === main.querySelector(".focusable");
+          scrollFocusedIntoContainer(main, target, { pad: 56, isTopRow });
+        } else {
+          scrollIntoNearestView(target);
+        }
         if (target.closest?.(".library-actions-row") && target.dataset.action) {
           this.lastActionsRowAction = String(target.dataset.action);
         }

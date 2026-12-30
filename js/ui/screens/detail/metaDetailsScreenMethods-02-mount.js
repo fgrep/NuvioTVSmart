@@ -1,6 +1,5 @@
 import { detailShuffleSettings } from "./detailEpisodeShuffle.js";
 import { nextShuffleVisit } from "../../../core/player/episodeShuffle.js";
-/* eslint-disable no-unused-vars */
 import * as internals from "./metaDetailsScreenContext.js";
 
 export function createMetaDetailsScreenMethods02() {
@@ -22,8 +21,15 @@ export function createMetaDetailsScreenMethods02() {
       this.commentOverlayDialog?.destroy();
       this.commentOverlayDialog = null;
       this.commentOverlay = null;
+      this.activeRatingDialog?.close?.();
+      this.activeRatingDialog = null;
+      if (this.detailMessageTimer) {
+        clearTimeout(this.detailMessageTimer);
+        this.detailMessageTimer = null;
+      }
       this.params = params;
       this.isBackNavigation = Boolean(navigationContext?.isBackNavigation);
+      this.preferredEpisodeFocusApplied = false;
       this.pendingEpisodeSelection = null;
       this.pendingMovieSelection = null;
       this.episodeHoldMenu = null;
@@ -39,7 +45,8 @@ export function createMetaDetailsScreenMethods02() {
       this.pendingHeroHoldTimer = null;
       this.streamChooserFocus = null;
       this.streamChooserLoadToken = 0;
-      this.isLoadingDetail = true;
+      // Leaving before the metadata arrives must not save the previous title's content for this one.
+      this.meta = null;
       this.detailLoadToken = (this.detailLoadToken || 0) + 1;
       this.cancelTraktCommentsRequest();
       this.libraryMembershipMutationToken = 0;
@@ -67,9 +74,14 @@ export function createMetaDetailsScreenMethods02() {
       this.isTrailerPlaying = false;
       this.trailerPlaybackMode = null;
       this.trailerVisualReady = false;
+      this.trailerUnmuteFallbackTimer = null;
       this.trailerHasAutoplayed = false;
       this.trailerMuted = false;
       this.trailerSubtitlesEnabled = false;
+      this.trailerHandoff =
+        !this.isBackNavigation && params?.trailerHandoff && typeof params.trailerHandoff === "object" ? { ...params.trailerHandoff } : null;
+      this.trailerPendingSeekSeconds = 0;
+      this.trailerPendingRevealSeekSeconds = 0;
       this.trailerMediaListeners = [];
       this.trailerUiRefs = null;
       this.trailerProgressTimer = null;
@@ -112,7 +124,6 @@ export function createMetaDetailsScreenMethods02() {
       if (this.hydrateFromRouteState(restoredRouteState, params)) {
         if (detailShuffleSettings(this).enabled || restoredRouteState?.episodeShuffleEnabled)
           this.nextEpisodeToWatch = this.computeNextEpisodeToWatch(this.resumeProgress);
-        this.isLoadingDetail = false;
         this.render(this.meta, this.pendingFocusRestore);
         const refreshToken = this.detailLoadToken;
         // Unlike Android's retained ViewModel, leaving Detail cancels its jobs.
@@ -172,7 +183,7 @@ export function createMetaDetailsScreenMethods02() {
           return;
         }
         console.warn("Detail background load failed", error);
-        this.renderError("Unable to load detail.");
+        this.renderError();
       });
     }
   };

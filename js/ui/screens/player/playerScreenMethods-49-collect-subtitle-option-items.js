@@ -1,4 +1,3 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
 
 export function createPlayerScreenMethods49() {
@@ -7,7 +6,6 @@ export function createPlayerScreenMethods49() {
     SUBTITLE_LANGUAGE_OFF_KEY,
     SUBTITLE_LANGUAGE_UNKNOWN_KEY,
     t,
-    subtitleLabel,
     cleanDisplayText,
     stableSubtitleTextKey,
     pushUniqueText,
@@ -82,6 +80,8 @@ export function createPlayerScreenMethods49() {
           pushUniqueText(metaParts, getTx3gSubtitleSupportMessage("tizen-tx3g"));
         } else if (entry.unsupportedReason === "tx3g-runtime") {
           pushUniqueText(metaParts, getTx3gSubtitleSupportMessage("tx3g-runtime"));
+        } else if (entry.unsupportedReason === "tizen-ass") {
+          pushUniqueText(metaParts, getTx3gSubtitleSupportMessage("tizen-ass"));
         } else if (entry.unsupportedReason === "tizen-dash-text") {
           pushUniqueText(
             metaParts,

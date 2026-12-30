@@ -1,11 +1,23 @@
-/* eslint-disable no-unused-vars */
 import * as internals from "./playerScreenContext.js";
+import { UsenetResolver } from "../../../core/usenet/usenetResolver.js";
 
 export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback) {
-  const { PlayerController, PlayerSettingsStore, Environment, TrackingScrobbleService, getUsableAudioTrackLanguageValue } = internals;
+  const { PlayerController, Environment, TrackingScrobbleService, getUsableAudioTrackLanguageValue } = internals;
+  const clearHdrAwaitingStreamStartIfReady = () => {
+    if (
+      this.hdrAwaitingStreamStart &&
+      this.hdrAwaitingStreamStart !== "pending-bootstrap" &&
+      !PlayerController.playbackTeardownPendingToken
+    ) {
+      this.hdrAwaitingStreamStart = false;
+    }
+  };
   const onWaiting = () => {
     this.seekLoadingVisualComplete = false;
     if (this.isStartupErrorVisible()) {
+      return;
+    }
+    if (this.maybeRecoverTizenAvPlayRebufferLoop?.()) {
       return;
     }
     if (this.hasPresentedPlaybackFrame && !this.playbackEngineValidated) {
@@ -32,6 +44,7 @@ export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback)
         this.setControlsVisible(true, { focus: false });
       }
     }
+    this.restartSourceStartupOnceOpened?.();
     this.schedulePlaybackStallGuard();
     this.updateUiTick();
   };
@@ -55,12 +68,18 @@ export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback)
     }
     this.playbackRecoveryActive = false;
     this.playbackRecoveryAttempts = 0;
+    const usenetCandidate = this.getCurrentStreamCandidate?.();
+    if (usenetCandidate && UsenetResolver.isUsenetStream(usenetCandidate)) {
+      UsenetResolver.recordPlaybackStarted?.(this.activePlaybackUrl, usenetCandidate.nzbUrl || usenetCandidate.raw?.nzbUrl || "");
+    }
     this.beginPlaybackEngineValidation();
     this.bufferingActive = false;
     this.clearBufferingSpinnerTimer();
     if (this.seekLoading) {
       this.completeSeekLoadingIfReady();
     }
+    clearHdrAwaitingStreamStartIfReady();
+    this.syncHdrPresentation?.({ recheck: true });
     if (isTizenAvPlayPlayback()) {
       this.lastPlaybackErrorAt = 0;
       this.sourcesError = "";
@@ -155,7 +174,8 @@ export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback)
 
   const onPause = () => {
     if (this.startupAudioGateActive) {
-      this.paused = false;
+      // A gate-induced native pause must not flip the OSD, but a pause the user
+      // requested right before this async event has to stick.
       this.updateMediaSessionPlaybackState();
       return;
     }
@@ -169,6 +189,18 @@ export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback)
     if (this.isBufferingForPauseOverlay()) {
       this.dismissPauseOverlay();
       this.updateLoadingVisibility();
+      return;
+    }
+    // TV media pipelines can report a pause while a track reload keeps the
+    // controller playing (AVPlay is not tied to the <video> element; webOS can
+    // leave it paused). This is not a user pause.
+    if (typeof this.isTvPlaybackIntentActive === "function" && this.isTvPlaybackIntentActive()) {
+      if (this.paused) {
+        this.paused = false;
+        this.dismissPauseOverlay();
+        this.renderControlButtons();
+      }
+      this.updateMediaSessionPlaybackState();
       return;
     }
     if (this.hasPresentedPlaybackFrame && !this.playbackEngineValidated) {
@@ -239,6 +271,8 @@ export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback)
     if (this.isStartupErrorVisible()) {
       return;
     }
+    clearHdrAwaitingStreamStartIfReady();
+    this.syncHdrPresentation?.({ recheck: true });
     PlayerController.reapplyWebOsNativeTrackSelections?.();
     this.reapplyPendingWebOsAddonSubtitle?.(true);
     this.attemptPendingPlaybackRestore({ force: true });
@@ -277,6 +311,8 @@ export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback)
     if (this.isStartupErrorVisible()) {
       return;
     }
+    clearHdrAwaitingStreamStartIfReady();
+    this.syncHdrPresentation?.({ recheck: true });
     if (this.bufferingActive && isTizenAvPlayPlayback() && this.hasPresentedPlaybackFrame && this.getPlaybackCurrentSeconds() > 0) {
       this.bufferingActive = false;
       this.clearBufferingSpinnerTimer();
@@ -325,6 +361,7 @@ export function createPlayerVideoLifecycleHandlers(video, isTizenAvPlayPlayback)
   };
 
   const onTrackListChanged = () => {
+    this.syncHdrPresentation?.({ recheck: true });
     this.applyAspectMode({ showToast: false });
     this.refreshTrackDialogs();
     if (this.refreshSubtitleCueStyles()) {
